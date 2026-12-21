@@ -251,8 +251,60 @@ the way in. That gap cost a full-dump restore its entire revision history once.
 
 **Entity id derivation.** Always
 `` `entity_${name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}` ``. The `u` flag and `\p{L}`
-matter: Korean entity names are normal here. Do not write a new variant of this expression —
-there are already several copies, and they must stay identical.
+matter: Korean entity names are normal here. Use `entityIdForName` in `src/observations/history.ts`.
+
+**Entity identity.** The id is lossy. The exact stored spelling is required for name-based
+calls, consistent with `openNodes`, the delete tool's exact-name contract and the binary UNIQUE
+name index. No implicit case folding or Unicode normalization for equality. Case variants
+sharing an id conflict, as do distinct combining marks mapped to the same underscore. NFC/NFD
+forms deriving different ids remain separate names. Document text matching is independent.
+`openNodes` still looks up names directly. Derived-id calls reject a conflicting name or
+id with `entity_name_collision`, without returning the other row. An exact retry is allowed.
+
+Import preserves explicit string ids (including external ids, see the import tool example and
+`test/kg-relation-evidence.test.mjs`). An omitted id uses the same derivation throughout.
+A named operation uses an external id only for an exact UNIQUE name with a free derived key.
+Creation and import also check the derived keys reserved by existing names, scanning names
+once per batch. Empty string ids or names in raw legacy dumps survive restore for the evidence
+reader. They cannot serve as named write targets. Null ids and malformed strings are invalid.
+Check both directions of the pair before merge or replacement. Even `merge:false` refuses a
+conflict with the destination. Leave the original untouched. Restore that backup in a
+separate empty database. The dump stores documents without their search indexes. Run
+`syncDocumentFromFile` for each restored document using its verified body and id, then
+verify retrieval, names, histories and edges before switching databases. A synthetic
+one-document search returned one hit on the original, zero after import and one after
+that sync. There is no automatic repair of old merges.
+
+**MCP imports require source identity.** Include the original entity rows with explicit
+nonempty string ids and names for observation roots, revisions and both relationship
+endpoints. Sources must include their revisions, roots and owners. Each event needs
+its root and any referenced revisions. Both event endpoints and superseded revisions
+must belong to the same root. Otherwise the public tool rejects the request with
+`entity_identity_unverified` before any database write. The manager's direct id-only
+import is reserved for trusted local ids (`test/observation-contracts.test.mjs`,
+lifecycle-only import). It warns on stderr for unverified references. Passing those rows directly across databases can still attach
+history or relationships to a different owner because the source spelling is unknowable.
+
+Validate a whole batch within its synchronous transaction. Delete uses per-item savepoints
+so unrelated item failures still allow the rest to proceed. Capture the observation owner
+inside the mutation. Re-embed after commit and never invalidate a replacement entity on
+a stale inference. A busy follow-up cleanup returns `queued` for backfill.
+See `test/entity-name-collision.test.mjs`.
+
+**Relationship identity.** A lowercased relation id can conceal differences in either
+endpoint or the type. Create, update and import check the exact triple for each id before
+writing (`relation_id_collision`). Import expects string relationship ids and preserves
+external ids. Delete already matches the triple directly and ignores absent triples.
+A caller that used a different case to update a relation now gets a conflict.
+
+**Compatibility audit (base 88e51f8).** The graph query tool declares exact spelling for
+open and delete. The knowledge graph update tool identifies a relation by all three fields.
+A TypeScript AST scan of 77 existing test files and the two KG evaluation scripts
+(`kg-defaults/generate-snapshot.mjs`, `kg-relation-evidence/real-model-e2e.mjs`) found
+268 direct calls to the 14 affected or control methods in 45 files, counting document
+sync with and without explicit names. No within-file literal pair differed only by
+case or NFC in object fields `name`, `entityName`, `entity_name`, `from`, `to` or
+`relationType`. This does not cover computed names, array-only arguments or live traffic.
 
 **An observation mutation owes four things in one transaction**: mutate, rebuild the projection,
 invalidate the entity vector, drop stale KG chunks. `mutateEntityAndInvalidate(entityId, mutate)`

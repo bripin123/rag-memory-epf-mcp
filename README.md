@@ -155,6 +155,12 @@ storeDocument(id, content, metadata)
 
 ## Changelog
 
+### v6.4.7 (2026-12-22)
+
+- **Changed:** Exact entity and relationship identities are checked before mutations. Conflicting names that map to the same ID now fail instead of targeting a different record. Imports that reference history or relationships must include the corresponding source identities. See [updating](docs/UPDATING.md).
+- Observation changes and vector writes reserve the SQLite writer before reading state. This avoids a lock upgrade failure when adding and retracting observations concurrently. A busy writer can still time out.
+- Delayed embedding results no longer remove a newer verified, searchable vector for the same entity. Database schema remains v14.
+
 ### v6.4.6 (2026-11-12)
 
 - **Fixed — starting the engine no longer changes an already-initialised database file.** Every boot ran

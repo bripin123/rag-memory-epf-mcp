@@ -600,7 +600,7 @@ Supports both merge (additive) and replace (clear + import) modes.
 <features>
 - Merge mode preserves existing data while adding new entries
 - Replace mode provides clean import without conflicts
-- Handles partial imports (entities only, relations only, etc.)
+- Supports partial imports. For relations and observation history, include original entity rows with IDs and names, and all referenced roots and revisions.
 - Reports imported and skipped counts for verification
 - Supports the full exportGraph format, including the v13 observation lifecycle tables
   (revision history, provenance and events survive a round-trip)

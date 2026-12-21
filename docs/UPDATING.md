@@ -113,6 +113,17 @@ path and holder pid (e.g. `.download-<key>.lock`). Verify the holder process
 is genuinely gone or hung (`ps -p <pid>`), then remove the lock file manually;
 the next start becomes a clean download owner.
 
+## v6.4.7 (schema v14, unchanged): identity checks and concurrent writes
+
+Restart the MCP server to pick up the new code. No database conversion is required.
+Use the exact stored spelling of entity names, including case and punctuation. If an
+operation reports an identity collision, check the name and ID before retrying.
+The engine does not split records that were already merged. A graph import that
+references existing observations or relationships must supply the original entity
+rows with their IDs and names, plus the referenced roots and revisions. Verify old
+exports on a separate copy before importing. A rejected write has not been confirmed.
+If a writer times out, re-read the current state before deciding whether to retry.
+
 ## v6.4.6 (schema v14, unchanged): starting the engine leaves the database file unchanged
 
 **What changes for an existing database.** Nothing is migrated and nothing is re-embedded. Up to 6.4.5 every boot

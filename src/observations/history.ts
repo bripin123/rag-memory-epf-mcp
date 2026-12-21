@@ -1,9 +1,47 @@
 import type Database from 'better-sqlite3';
 
+// A derived id is only a candidate. Check both UNIQUE keys, including external import ids.
+// Reject unpaired surrogates before binding: UTF-8 conversion silently replaces them with U+FFFD.
+export function assertIdentityText(value: string, field: string): void {
+  if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) throw new Error(`invalid_${field}`);
+}
+
+export function entityIdForName(name: string): string {
+  assertIdentityText(name, 'entity_name');
+  return `entity_${name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+}
+
+export function assertEntityIdentity(db: Database.Database, id: string, name: string): void {
+  if (db.prepare(`SELECT 1 FROM entities WHERE (id = ? AND name IS NOT ?) OR (name = ? AND id IS NOT ?)`)
+        .get(id, name, name, id)) throw new Error(`entity_name_collision: requested ${JSON.stringify(name)}`);
+}
+
+// Use an imported string id only when the unique name matches exactly and the
+// derived key is free. The lookup and its caller share a transaction.
+export function resolveEntityId(db: Database.Database, name: string): string {
+  const derived = entityIdForName(name);
+  if (!name) throw new Error('invalid_entity_name');
+  const row = db.prepare('SELECT id FROM entities WHERE name = ?').get(name) as { id: string } | undefined;
+  const id = row ? row.id : derived;
+  if (!id || typeof id !== 'string') throw new Error(`invalid_entity_id: requested ${JSON.stringify(name)}`);
+  assertEntityIdentity(db, id, name);
+  if (id !== derived && db.prepare('SELECT 1 FROM entities WHERE id = ?').get(derived)) {
+    throw new Error(`entity_name_collision: requested ${JSON.stringify(name)}`);
+  }
+  return id;
+}
+
 // spec §6.2: history 의 유일한 창구.
 // 응답은 항상 roots 배열이다 (entity_name 이면 N개, root_id/observation_id 면 1개).
 // 단일 객체로 두면 entity_name 선택자와 cardinality 가 모순된다.
 export function getObservationHistory(db: Database.Database, sel: {
+  entity_name?: string; observation_id?: string; root_id?: string;
+}): { roots: any[] } {
+  // Read identity and revisions from the same snapshot, even for direct callers.
+  return db.transaction(() => readHistory(db, sel))();
+}
+
+function readHistory(db: Database.Database, sel: {
   entity_name?: string; observation_id?: string; root_id?: string;
 }): { roots: any[] } {
   // 정확히 하나만 받는다. 우선순위를 조용히 적용하면 두 개를 넘긴 호출자가
@@ -28,7 +66,7 @@ export function getObservationHistory(db: Database.Database, sel: {
       .get(sel.observation_id) as { root_id: string } | undefined;
     rootIds = r ? [r.root_id] : [];
   } else if (sel.entity_name) {
-    const entityId = `entity_${sel.entity_name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+    const entityId = resolveEntityId(db, sel.entity_name);
     rootIds = (db.prepare(`SELECT root_id FROM observation_roots
                            WHERE entity_id = ? ORDER BY projection_order`)
       .all(entityId) as Array<{ root_id: string }>).map(r => r.root_id);

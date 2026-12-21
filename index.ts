@@ -33,7 +33,7 @@ import { backupBeforeMigration } from './src/backup/preflight.js';
 import { rebuildProjection, deleteStaleKgChunks, deleteKgRelationshipChunks, deleteKgChunkRows, refreshKgRelationshipConfidence } from './src/observations/projection.js';
 import { addRevision, correctRevision, transitionStatus, linkSources,
          nextProjectionOrder, type SourceInput } from './src/observations/lifecycle.js';
-import { getObservationHistory } from './src/observations/history.js';
+import { getObservationHistory, entityIdForName, assertEntityIdentity, resolveEntityId, assertIdentityText } from './src/observations/history.js';
 import { kgComparisonValue, captureKgEmbedInput, parseEvidenceMetadata, fingerprintFromMetadata, sha256Utf8,
          EVIDENCE_FORMAT, resolveEvidenceItem, EvidenceInputError, EvidenceCommitConflictError, resolveEvidenceStatus,
          collectEvidenceRowidsCitingObservations, collectEvidenceRowidsCitingDocument, collectEvidenceRowidsCitingOwnerEntity,
@@ -50,7 +50,7 @@ import type { LoadedModel, EmbedPriority } from './src/embeddingGate.js';
 import { resolveModelCacheDir, preflightCacheDir, artifactKey, modelFilesPresent, ModelDownloadLock, handleLoaderFailure } from './src/modelCache.js';
 import { BackfillCoordinator } from './src/backfillCoordinator.js';
 import { l2ToCosineSimilarity, legacyL2AsCosineScore } from './src/vecSimilarity.js';
-import { writeVector, deleteVector, registerVecSlotFunctions, InvalidSlotError, slotSummary, rebuildVecTable, rebuildReason, DEFAULT_REBUILD_POLICY, VecSlotError } from './src/vecSlots.js';
+import { searchableVectorSql, writeVector, deleteVector, registerVecSlotFunctions, InvalidSlotError, slotSummary, rebuildVecTable, rebuildReason, DEFAULT_REBUILD_POLICY, VecSlotError } from './src/vecSlots.js';
 import type { SlotSummary, RebuildResult, VecTable } from './src/vecSlots.js';
 import { calendarDate, resolveCalendarTimeZone, stampDatePrefix, stripDatePrefix } from './src/observations/date-prefix.js';
 import os from 'node:os';
@@ -211,10 +211,27 @@ interface Entity {
   observations: string[];
 }
 
+type EntityInput = Entity & { status?: 'active' | 'provisional'; sources?: SourceInput[] };
+type EntityResult = Entity & {
+  created: boolean; observation_ids: (string | null)[]; embedding_status?: 'embedded' | 'queued' | 'disabled';
+};
+type ObservationInput = { entityName: string; contents: string[]; status?: 'active' | 'provisional'; sources?: SourceInput[] };
+
 interface Relation {
   from: string;
   to: string;
   relationType: string;
+}
+
+type RelationRow = { id: string; source_entity: string; target_entity: string; relationType: string };
+
+type IdOf = (name: string) => string;
+
+function relationRow({ from, to, relationType }: Relation, idOf: IdOf): RelationRow {
+  const source_entity = idOf(from);
+  const target_entity = idOf(to);
+  const id = `rel_${source_entity}_${relationType}_${target_entity}`.toLowerCase();
+  return { id, source_entity, target_entity, relationType };
 }
 
 interface KnowledgeGraph {
@@ -786,30 +803,52 @@ export class RAGKnowledgeGraphManager {
   // model availability. On not-ready/disabled the stale vector is deleted in
   // the same breath (dirty = missing, §6a-1) and the coordinator is kicked so
   // the row is recovered without a restart (§5 kick column).
-  async tryEmbedEntity(entityId: string, priority: EmbedPriority = 'bulk'): Promise<'embedded' | 'queued' | 'disabled'> {
+  async tryEmbedEntity(entityId: string, priority: EmbedPriority = 'bulk', expectedName?: string): Promise<'embedded' | 'queued' | 'disabled'> {
+    // Observation-id callers have no name argument. Capture their owner before inference too.
+    expectedName ??= this.db!.prepare('SELECT name FROM entities WHERE id = ?').pluck().get(entityId) as string | undefined;
+    if (expectedName === undefined) return 'queued';
+    let status: 'embedded' | 'queued' | 'disabled' = 'queued';
     try {
-      const ok = await this.embedEntity(entityId, priority);
-      if (ok) {
-        // Success clears any stale backfill-failure record for this target.
-        this.db!.prepare(`DELETE FROM embedding_backfill_failures WHERE kind = 'entity' AND target_id = ?`).run(entityId);
-        this.coordinator?.invalidateCoverage();
-        return 'embedded';
-      }
-      this.invalidateEntityVector(entityId);
-      this.coordinator?.kick();
-      return 'queued';
+      if (await this.embedEntity(entityId, priority, expectedName)) status = 'embedded';
     } catch (e) {
-      // Any embedding-layer failure (not-ready, disabled, OR a ready-state
-      // inference error) must not fail the CRUD that already committed. The
-      // vector is invalidated (§6a-1) and recovery is owned by the backfill
-      // scanner with its attempts cap — never by rethrowing here (spec §5).
-      if (!(e instanceof GateNotReadyError) && !(e instanceof GateDisabledError)) {
+      if (e instanceof GateDisabledError) status = 'disabled';
+      else if (!(e instanceof GateNotReadyError)) {
         console.error(`⚠️ embedding failed for ${entityId} (queued for backfill): ${e instanceof Error ? e.message : e}`);
       }
-      this.invalidateEntityVector(entityId);
-      this.coordinator?.kick();
-      return e instanceof GateDisabledError ? 'disabled' : 'queued';
     }
+    // The id may now belong to a different entity. Never remove its vector or failure record.
+    try {
+      return this.db!.transaction(() => {
+        if (!this.ownsEntity(entityId, expectedName)) return 'queued' as const;
+        if (status === 'embedded') {
+          this.db!.prepare(`DELETE FROM embedding_backfill_failures WHERE kind = 'entity' AND target_id = ?`).run(entityId);
+          this.coordinator?.invalidateCoverage();
+        } else {
+          // A second writer may have embedded the current text while this inference
+          // was in flight. Only keep a verified, searchable vector for that input.
+          const current = this.entityInputHash(entityId);
+          const ready = current && this.db!.prepare(`
+            SELECT 1 FROM entity_embedding_metadata m
+            WHERE m.entity_id = ? AND m.input_hash = ? AND m.profile_id = ?
+              AND m.provenance_state = 'verified'
+              AND ${searchableVectorSql('entity_embeddings', 'm.rowid')}
+          `).get(entityId, current, this.currentProfileId);
+          if (ready) this.coordinator?.invalidateCoverage();
+          else this.invalidateEntityVector(entityId);
+          this.coordinator?.kick();
+        }
+        return status;
+      }).immediate();
+    } catch (error) {
+      // The authoritative write and stale-vector invalidation already committed.
+      console.error('⚠️ Entity embedding cleanup deferred:', error);
+      this.coordinator?.kick();
+      return 'queued';
+    }
+  }
+
+  private ownsEntity(id: string, name: string): boolean {
+    return !!this.db!.prepare('SELECT 1 FROM entities WHERE id = ? AND name = ?').get(id, name);
   }
 
   // §6a-1 (beta B2): the entity change and the stale-vector removal commit in
@@ -841,7 +880,8 @@ export class RAGKnowledgeGraphManager {
       this.invalidateDerivedForEntity(entityId);
       deleteKgChunkRows(this.db!, [...marked]);
     });
-    tx();
+    // Reserve the writer before reading the owner and evidence (WAL snapshot upgrade).
+    tx.immediate();
     if (changed) this.coordinator?.invalidateCoverage();
     return changed;
   }
@@ -1282,12 +1322,67 @@ export class RAGKnowledgeGraphManager {
     return stampDatePrefix(obs, this.calendarTimeZone);
   }
 
-  async createEntities(entities: Array<Entity & {
-    status?: 'active' | 'provisional'; sources?: SourceInput[];
-  }>): Promise<Array<Entity & { created?: boolean; observation_ids?: (string | null)[] }>> {
-    if (!this.db) throw new Error('Database not initialized');
+  // Check both sides of the pair before touching any row, including rows a replace-import
+  // would clear. Keep the check and the synchronous write under the same SQLite writer lock.
+  private checkNames(entries: { name: string; id?: string }[], mode: 'lookup' | 'create' | 'import' = 'lookup'): IdOf {
+    const byId = new Map<string, string>();
+    const byName = new Map<string, string>();
+    const collision = (name: string) => new Error(`entity_name_collision: requested ${JSON.stringify(name)}`);
+    for (const { name, id: supplied } of entries) {
+      const derived = entityIdForName(name);
+      let id: string;
+      if (mode === 'import') {
+        // Preserve legacy empty string keys only in explicit raw dumps, never as
+        // the target of a named call (kg-relation-evidence fixtures).
+        if (supplied === undefined && !name) throw new Error('invalid_entity_name');
+        id = supplied === undefined ? derived : supplied;
+        assertIdentityText(id, 'entity_id');
+        assertEntityIdentity(this.db!, id, name);
+        if (id !== derived && this.db!.prepare('SELECT 1 FROM entities WHERE id = ?').get(derived)) throw collision(name);
+      } else {
+        id = resolveEntityId(this.db!, name);
+      }
+      if (byName.has(name) && byName.get(name) !== id) throw collision(name);
+      for (const key of [id, derived]) {
+        if (byId.has(key) && byId.get(key) !== name) throw collision(name);
+        byId.set(key, name);
+      }
+      byName.set(name, id);
+    }
+    if (mode !== 'lookup' && byId.size) {
+      // An external id can hide a reserved derived key. Check once per creating
+      // batch so every accepted graph can be exported and restored again.
+      for (const { name } of this.db!.prepare('SELECT name FROM entities').iterate() as Iterable<{ name: string }>) {
+        const requested = byId.get(entityIdForName(name));
+        if (requested !== undefined && requested !== name) throw collision(requested);
+      }
+    }
+    return name => byName.get(name)!;
+  }
 
-    const result: Array<Entity & { created?: boolean; observation_ids?: (string | null)[] }> = [];
+  private writeByName<T>(names: string[], write: (idOf: IdOf) => T, mode: 'lookup' | 'create' = 'lookup'): T {
+    if (!this.db) throw new Error('Database not initialized');
+    return this.db.transaction(() => write(this.checkNames(names.map(name => ({ name })), mode))).immediate();
+  }
+
+  async createEntities(entities: EntityInput[]): Promise<Array<Entity & { created?: boolean; observation_ids?: (string | null)[] }>> {
+    const { results, idOf } = this.writeByName(entities.map(e => e.name), idOf =>
+      ({ results: this.writeEntities(entities, idOf), idOf }), 'create');
+    await this.embedCreated(results, idOf);
+    return results;
+  }
+
+  private async embedCreated(results: EntityResult[], idOf: IdOf): Promise<void> {
+    for (const row of results) {
+      if (row.embedding_status === 'queued') {
+        row.embedding_status = await this.tryEmbedEntity(idOf(row.name), 'bulk', row.name);
+      }
+    }
+  }
+
+  private writeEntities(entities: EntityInput[], idOf: IdOf): EntityResult[] {
+    if (!this.db) throw new Error('Database not initialized');
+    const result: EntityResult[] = [];
     // v13: 관찰은 lifecycle 테이블이 정본이고 entities.observations 는 projection 이다.
     // entity 행은 빈 배열로 만들고 rebuildProjection 이 채운다.
     const insertStmt = this.db.prepare(`
@@ -1297,7 +1392,7 @@ export class RAGKnowledgeGraphManager {
     const stripDate = stripDatePrefix;   // shared with the stamp path — see date-prefix.ts
 
     for (const entity of entities) {
-      const entityId = `entity_${entity.name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+      const entityId = idOf(entity.name);
       const ts = new Date().toISOString();
       const ids: (string | null)[] = [];
       let created = false;
@@ -1360,45 +1455,52 @@ export class RAGKnowledgeGraphManager {
         (this.db.prepare(`SELECT observations FROM entities WHERE id = ?`)
           .get(entityId) as { observations: string }).observations) as string[];
 
-      // 재임베딩은 무효화가 실제로 일어났을 때만. 조건이 갈리면
-      // "벡터를 지우고 다시 만들지 않는" 창이 생긴다.
-      if (changed) {
-        console.error(created
-          ? `🔮 Generating embedding for new entity: ${entity.name}`
-          : `♻️ Upserted entity: ${entity.name} (+${addedCount} obs${typeUpdated ? ', type→' + entity.entityType : ''})`);
-        const embedding_status = await this.tryEmbedEntity(entityId, 'bulk');
-        result.push({ ...entity, observations: projected, created,
-                      observation_ids: ids, embedding_status } as any);
-      } else {
-        result.push({ ...entity, observations: projected, created, observation_ids: ids } as any);
-      }
+      result.push({ ...entity, observations: projected, created, observation_ids: ids,
+                    ...(changed ? { embedding_status: 'queued' as const } : {}) });
     }
-
     return result;
   }
 
+  // Lowercasing a concatenated key loses both case and field boundaries. Check
+  // the exact stored triple before creating any endpoint or updating any edge.
+  private assertRelationIds(rows: RelationRow[]): void {
+    if (!rows.length) return;
+    const seen = new Map<string, string>();
+    const conflict = this.db!.prepare(`SELECT 1 FROM relationships WHERE id = ? AND
+      (source_entity <> ? OR target_entity <> ? OR relationType <> ?)`);
+    for (const { id, source_entity, target_entity, relationType } of rows) {
+      const fields = [source_entity, target_entity, relationType];
+      const key = JSON.stringify(fields);
+      if ([id, ...fields].some(s => typeof s !== 'string' || /[\uD800-\uDFFF]/u.test(s)) ||
+          (seen.has(id) && seen.get(id) !== key) || conflict.get(id, ...fields)) {
+        throw new Error('relation_id_collision');
+      }
+      seen.set(id, key);
+    }
+  }
+
   async createRelations(relations: Relation[]): Promise<Relation[]> {
+    const names = relations.flatMap(r => [r.from, r.to]);
+    const { endpoints, inserted, idOf } = this.writeByName(names, idOf => {
+      const rows = relations.map(r => relationRow(r, idOf));
+      this.assertRelationIds(rows);
+      const endpoints = this.writeEntities(names.map(name => ({ name, entityType: 'CONCEPT', observations: [] })), idOf);
+      return { endpoints, inserted: this.writeRelations(rows), idOf };
+    }, 'create');
+    await this.embedCreated(endpoints, idOf);
+    this.coordinator?.kick();
+    return inserted.map(i => {
+      const from = endpoints[2 * i].embedding_status ?? 'n/a';
+      const to = relations[i].from === relations[i].to ? from : endpoints[2 * i + 1].embedding_status ?? 'n/a';
+      return { ...relations[i], endpoint_embedding_status: { from, to } };
+    });
+  }
+
+  private writeRelations(relations: RelationRow[]): number[] {
     if (!this.db) throw new Error('Database not initialized');
-    
-    const newRelations = [];
-
-    for (const relation of relations) {
-      // Ensure entities exist. v3.6 (spec §5c): auto-created endpoints may be
-      // embedded/queued/disabled independently — report per endpoint; 'n/a'
-      // means the endpoint already existed (no embedding work happened here).
-      const ensured = await this.createEntities([
-        { name: relation.from, entityType: 'CONCEPT', observations: [] },
-        { name: relation.to, entityType: 'CONCEPT', observations: [] }
-      ]);
-      const statusOf = (name: string): 'embedded' | 'queued' | 'disabled' | 'n/a' => {
-        const hit = ensured.find(e => e.name === name) as (Entity & { embedding_status?: 'embedded' | 'queued' | 'disabled' }) | undefined;
-        return hit?.embedding_status ?? 'n/a';
-      };
-      const endpoint_embedding_status = { from: statusOf(relation.from), to: statusOf(relation.to) };
-
-      const sourceId = `entity_${relation.from.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
-      const targetId = `entity_${relation.to.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
-      const relationId = `rel_${sourceId}_${relation.relationType}_${targetId}`.toLowerCase();
+    const inserted: number[] = [];
+    for (const [i, relation] of relations.entries()) {
+      const { id: relationId, source_entity: sourceId, target_entity: targetId } = relation;
 
       const stmt = this.db.prepare(`
         INSERT OR IGNORE INTO relationships
@@ -1407,28 +1509,29 @@ export class RAGKnowledgeGraphManager {
       `);
 
       const result = stmt.run(relationId, sourceId, targetId, relation.relationType, 1.0, '{}');
-      if (result.changes > 0) {
-        newRelations.push({ ...relation, endpoint_embedding_status } as Relation);
-      }
+      if (result.changes > 0) inserted.push(i);
     }
-
-    this.coordinator?.kick();
-    return newRelations;
+    return inserted;
   }
 
-  async addObservations(observations: {
-    entityName: string; contents: string[];
-    status?: 'active' | 'provisional';
-    sources?: SourceInput[];
-  }[]): Promise<Array<{ entityName: string; observation_ids: (string | null)[];
-                        addedObservations: string[]; embedding_status?: string }>> {
-    if (!this.db) throw new Error('Database not initialized');
+  async addObservations(observations: ObservationInput[]) {
+    const { results, idOf } = this.writeByName(observations.map(o => o.entityName), idOf =>
+      ({ results: this.writeObservations(observations, idOf), idOf }));
+    for (const row of results) {
+      if (row.embedding_status === 'queued') {
+        row.embedding_status = await this.tryEmbedEntity(idOf(row.entityName), 'bulk', row.entityName);
+      }
+    }
+    return results;
+  }
 
+  private writeObservations(observations: ObservationInput[], idOf: IdOf) {
+    if (!this.db) throw new Error('Database not initialized');
     const results: Array<{ entityName: string; observation_ids: (string | null)[];
                            addedObservations: string[]; embedding_status?: string }> = [];
 
     for (const obs of observations) {
-      const entityId = `entity_${obs.entityName.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+      const entityId = idOf(obs.entityName);
       const entity = this.db.prepare(`SELECT id FROM entities WHERE id = ?`).get(entityId);
       if (!entity) throw new Error(`Entity with name ${obs.entityName} not found`);
 
@@ -1476,15 +1579,18 @@ export class RAGKnowledgeGraphManager {
         return added.length > 0 || sourcesAdded > 0;
       });
 
-      let embedding_status: string | undefined;
-      if (changed) {
-        console.error(`🔮 Regenerating embedding for updated entity: ${obs.entityName}`);
-        embedding_status = await this.tryEmbedEntity(entityId, 'bulk');
-      }
+      const embedding_status = changed ? 'queued' : undefined;
       results.push({ entityName: obs.entityName, observation_ids: ids,
                      addedObservations: added, embedding_status });
     }
     return results;
+  }
+
+  private observationOwner(observationId: string, entityId: string): string {
+    const owner = this.db!.prepare(`SELECT e.name FROM entity_observations o JOIN entities e ON e.id = o.entity_id
+      WHERE o.observation_id = ? AND e.id = ?`).pluck().get(observationId, entityId);
+    if (typeof owner !== 'string') throw new Error('observation owner changed');
+    return owner;
   }
 
   async correctObservation(
@@ -1499,7 +1605,9 @@ export class RAGKnowledgeGraphManager {
 
     let newId = '';
     const ts = new Date().toISOString();
+    let owner: string;
     this.mutateEntityAndInvalidate(row.entity_id, (kg) => {
+      owner = this.observationOwner(observationId, row.entity_id);
       const cited = kg.collect([observationId]);
       newId = correctRevision(this.db!, {
         observationId, content: this._timestampObservation(content),
@@ -1507,7 +1615,7 @@ export class RAGKnowledgeGraphManager {
       });
       kg.mark(cited);
     });
-    await this.tryEmbedEntity(row.entity_id, 'bulk');
+    await this.tryEmbedEntity(row.entity_id, 'bulk', owner!);
     return newId;
   }
 
@@ -1521,12 +1629,14 @@ export class RAGKnowledgeGraphManager {
       .get(observationId) as { entity_id: string } | undefined;
     if (!row) throw new Error(`observation ${observationId} not found`);
     const ts = new Date().toISOString();
+    let owner: string;
     this.mutateEntityAndInvalidate(row.entity_id, (kg) => {
+      owner = this.observationOwner(observationId, row.entity_id);
       const cited = kg.collect([observationId]);
       transitionStatus(this.db!, { observationId, event, reason: reason ?? null, ts });
       kg.mark(cited);
     });
-    await this.tryEmbedEntity(row.entity_id, 'bulk');
+    await this.tryEmbedEntity(row.entity_id, 'bulk', owner!);
   }
 
   async retractObservation(observationId: string, reason?: string): Promise<void> {
@@ -1569,7 +1679,9 @@ export class RAGKnowledgeGraphManager {
     if (!row) return { purged: 0 };
 
     let purged = 0;
+    let owner: string;
     this.mutateEntityAndInvalidate(row.entity_id, (kg) => {
+      owner = this.observationOwner(observationId, row.entity_id);
       // newest-first so each DELETE has no successor referencing it
       const victims = this.db!.prepare(
         `SELECT observation_id FROM entity_observations
@@ -1587,7 +1699,7 @@ export class RAGKnowledgeGraphManager {
       if (purged > 0) kg.mark(cited);
       return purged > 0;
     });
-    await this.tryEmbedEntity(row.entity_id, 'bulk');
+    await this.tryEmbedEntity(row.entity_id, 'bulk', owner!);
     return { purged };
   }
 
@@ -1598,13 +1710,19 @@ export class RAGKnowledgeGraphManager {
   }
 
   async deleteEntities(entityNames: string[]): Promise<void> {
+    // The outer lock prevents a name swap between items. Nested transactions retain
+    // per-item rollback and continuation on unrelated deletion errors.
+    this.writeByName(entityNames, idOf => this.deleteEntityRows(entityNames, idOf));
+  }
+
+  private deleteEntityRows(entityNames: string[], idOf: IdOf): void {
     if (!this.db) throw new Error('Database not initialized');
 
     console.error(`🗑️ Deleting entities: ${entityNames.join(', ')}`);
 
     let anyDeleted = false;
     for (const name of entityNames) {
-      const entityId = `entity_${name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+      const entityId = idOf(name);
 
       // One entity = one transaction. The four deletion steps are a single unit:
       // a mid-sequence failure must roll back, not leave embeddings/links purged while
@@ -1723,6 +1841,24 @@ export class RAGKnowledgeGraphManager {
   }> {
     if (!this.db) throw new Error('Database not initialized');
 
+    const plan = this.writeByName(deletions.map(d => d.entityName), idOf => this.retractByContent(deletions, idOf));
+    // pass 3 — embedding after the commit
+    const results: Array<{ entityName: string; deleted: number; embedding_status: string }> = [];
+    let total = 0;
+    for (const p of plan) {
+      if (p.ids.length === 0) {
+        results.push({ entityName: p.entityName, deleted: 0, embedding_status: 'n/a' });
+        continue;
+      }
+      const embedding_status = await this.tryEmbedEntity(p.entityId, 'bulk', p.entityName);
+      results.push({ entityName: p.entityName, deleted: p.ids.length, embedding_status });
+      total += p.ids.length;
+    }
+    return { results, total_deleted: total };
+  }
+
+  private retractByContent(deletions: { entityName: string; observations: string[] }[], idOf: IdOf) {
+    if (!this.db) throw new Error('Database not initialized');
     // pass 1 — resolve the whole batch, mutate nothing
     type Hit = { entityName: string; entityId: string; ids: string[] };
     const plan: Hit[] = [];
@@ -1730,7 +1866,7 @@ export class RAGKnowledgeGraphManager {
     const claimed = new Set<string>();   // 항목 간 중복 id 흡수
 
     for (const d of deletions) {
-      const entityId = `entity_${d.entityName.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+      const entityId = idOf(d.entityName);
       const ids: string[] = [];
       for (const content of d.observations) {
         const rows = this.db.prepare(
@@ -1788,27 +1924,20 @@ export class RAGKnowledgeGraphManager {
       this.coordinator?.invalidateCoverage();
     }
 
-    // pass 3 — embedding after the commit
-    const results: Array<{ entityName: string; deleted: number; embedding_status: string }> = [];
-    let total = 0;
-    for (const p of plan) {
-      if (p.ids.length === 0) {
-        results.push({ entityName: p.entityName, deleted: 0, embedding_status: 'n/a' });
-        continue;
-      }
-      const embedding_status = await this.tryEmbedEntity(p.entityId, 'bulk');
-      results.push({ entityName: p.entityName, deleted: p.ids.length, embedding_status });
-      total += p.ids.length;
-    }
-    return { results, total_deleted: total };
+    return plan;
   }
 
   async deleteRelations(relations: Relation[]): Promise<void> {
+    for (const rel of relations) assertIdentityText(rel.relationType, 'relation_type');
+    this.writeByName(relations.flatMap(r => [r.from, r.to]), idOf => this.deleteRelationRows(relations, idOf));
+  }
+
+  private deleteRelationRows(relations: Relation[], idOf: IdOf): void {
     if (!this.db) throw new Error('Database not initialized');
 
     for (const relation of relations) {
-      const sourceId = `entity_${relation.from.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
-      const targetId = `entity_${relation.to.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+      const sourceId = idOf(relation.from);
+      const targetId = idOf(relation.to);
 
       // D2① (kg-relation-evidence): the KG chunk is keyed by relationship_id, so capture the ids
       // BEFORE the DELETE and remove chunk, vector and FTS row in the same transaction as the row.
@@ -1831,13 +1960,18 @@ export class RAGKnowledgeGraphManager {
   async updateRelations(updates: { from: string; to: string; relationType: string; confidence?: number; metadata?: Record<string, any> }[]): Promise<{ updated: number; notFound: number }> {
     if (!this.db) throw new Error('Database not initialized');
 
+    return this.writeByName(updates.flatMap(r => [r.from, r.to]), idOf => this.updateRelationRows(updates, idOf));
+  }
+
+  private updateRelationRows(updates: (Relation & { confidence?: number; metadata?: Record<string, any> })[], idOf: IdOf) {
+    if (!this.db) throw new Error('Database not initialized');
     let updated = 0;
     let notFound = 0;
 
-    for (const update of updates) {
-      const sourceId = `entity_${update.from.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
-      const targetId = `entity_${update.to.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
-      const relationId = `rel_${sourceId}_${update.relationType}_${targetId}`.toLowerCase();
+    const rows = updates.map(r => relationRow(r, idOf));
+    this.assertRelationIds(rows);
+    for (const [i, update] of updates.entries()) {
+      const relationId = rows[i].id;
 
       // Check if relation exists
       const existing = this.db.prepare(`
@@ -1916,11 +2050,17 @@ export class RAGKnowledgeGraphManager {
   }> {
     if (!this.db) throw new Error('Database not initialized');
 
+    return this.db.transaction(() => {
+      const idOf = this.checkNames(entityNames.map(name => ({ name })));
+      if (relationType !== undefined) assertIdentityText(relationType, 'relation_type');
+      return this.readNeighbors(entityNames.map(idOf), depth, relationType);
+    })();
+  }
+
+  private readNeighbors(seedIds: string[], depth: number, relationType?: string) {
+    if (!this.db) throw new Error('Database not initialized');
     // Cap depth at 5 to prevent runaway queries
     const effectiveDepth = Math.min(Math.max(depth, 1), 5);
-
-    // Convert entity names to IDs
-    const seedIds = entityNames.map(name => `entity_${name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`);
 
     // Build dynamic placeholders for the seed IDs
     const seedPlaceholders = seedIds.map(() => '?').join(',');
@@ -2232,6 +2372,7 @@ export class RAGKnowledgeGraphManager {
 
   async openNodes(names: string[]): Promise<KnowledgeGraph> {
     if (!this.db) throw new Error('Database not initialized');
+    for (const name of names) assertIdentityText(name, 'entity_name');
     
     if (names.length === 0) {
       return { entities: [], relations: [] };
@@ -2474,7 +2615,7 @@ export class RAGKnowledgeGraphManager {
   }
 
   // Generate and store embedding for a single entity
-  private async embedEntity(entityId: string, priority: EmbedPriority = 'bulk'): Promise<boolean> {
+  private async embedEntity(entityId: string, priority: EmbedPriority = 'bulk', expectedName?: string): Promise<boolean> {
     if (!this.db) throw new Error('Database not initialized');
     
     // Get entity data
@@ -2487,6 +2628,7 @@ export class RAGKnowledgeGraphManager {
       return false;
     }
     
+    if (expectedName !== undefined && entity.name !== expectedName) return false;
     const parsedObservations = JSON.parse(entity.observations);
     const built = this.buildEntityEmbeddingText({
       name: entity.name,
@@ -2515,6 +2657,7 @@ export class RAGKnowledgeGraphManager {
       // the backfill pass that the newer mutation already kicked.
       const inputHash = this.hashWithBuilderVersion(embeddingText);
       const writeTx = this.db.transaction((): boolean => {
+        if (!this.ownsEntity(entityId, entity.name)) return false;
         const currentHash = this.entityInputHash(entityId);
         if (currentHash !== inputHash) return false;           // superseded — discard
         const existingMetadata = this.db!.prepare(`
@@ -2545,7 +2688,8 @@ export class RAGKnowledgeGraphManager {
         return true;
       });
       let written: boolean;
-      try { written = writeTx(); }
+      // Reserve only for the compare-and-write, never during inference.
+      try { written = writeTx.immediate(); }
       catch (e) { if (e instanceof InvalidSlotError) { this.coordinator?.requestRepair(); return false; } throw e; }
       if (!written) {
         console.error(`⏭️ discarded superseded embedding for ${entityId} (entity changed during inference)`);
@@ -3054,6 +3198,8 @@ export class RAGKnowledgeGraphManager {
     if (!this.db) throw new Error('Database not initialized');
     // spec §7.1 + r5-8: 검증은 content 해석·dedup 판정보다 앞 (첫 실행문).
     const { maxTokens } = this.validateChunkParams(options.chunkParams);
+    const explicit = options.entityNames?.map(name => ({ name })) ?? [];
+    this.checkNames(explicit);
     const signature = effectiveSignature(maxTokens);
     const shaHex = (t: string) => createHash('sha256').update(t).digest('hex');
     const zero = { reusedChunks: 0, newlyEmbeddedChunks: 0, queuedChunks: 0, deletedChunks: 0, chunkerTransitioned: false };
@@ -3169,6 +3315,7 @@ export class RAGKnowledgeGraphManager {
 
       // 한 트랜잭션: CAS 첫 문장 -> full delete/insert -> failure 정리 (spec §5.2-4·5).
       const applyTx = this.db.transaction(() => {
+        const idOf = this.checkNames(explicit);
         const db = this.db!;
         const now = db.prepare(`SELECT content, metadata, chunking_signature FROM documents WHERE id = ?`)
           .get(documentId) as { content: string; metadata: string; chunking_signature: string } | undefined;
@@ -3213,9 +3360,11 @@ export class RAGKnowledgeGraphManager {
           db.prepare(`DELETE FROM embedding_backfill_failures WHERE kind = 'chunk' AND target_id IN (${ph})`)
             .run(...oldRowids.map(String));
         }
+        if (explicit.length) return this.linkEntityRows(documentId, explicit.map(e => e.name), idOf).linkedEntities;
       });
 
-      try { applyTx(); } catch (e) {
+      let explicitlyLinked: number | undefined;
+      try { explicitlyLinked = applyTx.immediate(); } catch (e) {
         if (e instanceof SyncCasConflictError) {
           console.error(`↻ sync CAS conflict on ${documentId} (attempt ${attempt}/3) — restarting from file read`);
           if (attempt === 3) throw e;
@@ -3226,13 +3375,8 @@ export class RAGKnowledgeGraphManager {
       this.coordinator?.invalidateCoverage();
       if (lazySync) this.coordinator?.kick();
 
-      // Entity linking AFTER commit. Non-destructive + idempotent (INSERT OR IGNORE).
+      // Automatic links remain best-effort. Explicit links commit with the document.
       const linkedEntities = await this.autoLinkEntities(documentId);
-      let explicitlyLinked: number | undefined;
-      if (options.entityNames && options.entityNames.length > 0) {
-        const linkResult = await this.linkEntitiesToDocument(documentId, options.entityNames);
-        explicitlyLinked = linkResult.linkedEntities;
-      }
       const result: any = {
         documentId, bytes, chunks: segments.length,
         embeddedChunks: reusedChunks + newlyEmbeddedChunks,               // spec §5.3
@@ -3746,6 +3890,11 @@ export class RAGKnowledgeGraphManager {
   async linkEntitiesToDocument(documentId: string, entityNames: string[]): Promise<{ documentId: string; linkedEntities: number }> {
     if (!this.db) throw new Error('Database not initialized');
     
+    return this.writeByName(entityNames, idOf => this.linkEntityRows(documentId, entityNames, idOf));
+  }
+
+  private linkEntityRows(documentId: string, entityNames: string[], idOf: IdOf) {
+    if (!this.db) throw new Error('Database not initialized');
     console.error(`🔗 Linking entities to document: ${documentId}`);
     
     // Verify document exists
@@ -3769,7 +3918,7 @@ export class RAGKnowledgeGraphManager {
     `);
 
     for (const entityName of entityNames) {
-      const entityId = `entity_${entityName.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+      const entityId = idOf(entityName);
 
       // Verify entity exists
       const entity = this.db.prepare(`
@@ -4096,6 +4245,15 @@ export class RAGKnowledgeGraphManager {
     // (T17b 가 ghost entity 로 실증). import 전체가 한 단위여야 한다.
     // 내부 transaction() 호출은 better-sqlite3 에서 savepoint 로 중첩된다.
     const importAll = this.db!.transaction(() => {
+    this.checkNames(data.entities ?? [], 'import');
+    // Trusted manager callers may supply local ids without the source rows.
+    // The MCP handler runs this same check strictly before invoking the manager.
+    try { assertImportEntityReferences(data); }
+    catch (error) {
+      if (!(error instanceof Error) || !error.message.startsWith('entity_identity_unverified')) throw error;
+      console.warn('importGraph: trusted local ids only.', error.message);
+    }
+    this.assertRelationIds(data.relations ?? []);
     // If merge=false, clear existing data first
     if (options.merge === false) {
       this.db!.exec(`DELETE FROM relationships`);
@@ -4145,7 +4303,7 @@ export class RAGKnowledgeGraphManager {
       `);
       for (const entity of data.entities) {
         const result = stmt.run(
-          entity.id,
+          entity.id ?? entityIdForName(entity.name),
           entity.name,
           entity.entityType || 'CONCEPT',
           // v13: observations 는 projection 이다. lifecycle 행을 넣은 뒤
@@ -4334,8 +4492,7 @@ export class RAGKnowledgeGraphManager {
       const ts = new Date().toISOString();
       const tx = this.db!.transaction(() => {
         for (const ent of (data.entities ?? [])) {
-          const entityId = ent.id ??
-            `entity_${String(ent.name).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+          const entityId = ent.id ?? entityIdForName(ent.name);
           for (const content of (ent.observations ?? [])) {
             addRevision(this.db!, {
               entityId, content, status: 'active',
@@ -4361,8 +4518,7 @@ export class RAGKnowledgeGraphManager {
     // 옛 벡터가 남는다(advisor beta r3 발견 2, 실행 재현).
     const affected = new Set<string>();
     for (const ent of (data.entities ?? [])) {
-      affected.add(ent.id ??
-        `entity_${String(ent.name).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`);
+      affected.add(ent.id ?? entityIdForName(ent.name));
     }
     for (const r of (data.observation_roots ?? [])) if (r.entity_id) affected.add(r.entity_id);
     for (const v of (data.entity_observations ?? [])) if (v.entity_id) affected.add(v.entity_id);
@@ -4371,7 +4527,7 @@ export class RAGKnowledgeGraphManager {
       this.invalidateDerivedForEntity(entityId);
     }
     });
-    importAll();
+    importAll.immediate();
 
     console.error(`✅ Import completed: ${imported.entities} entities, ${imported.relations} relations, ${imported.documents} documents imported`);
 
@@ -5158,7 +5314,10 @@ export class RAGKnowledgeGraphManager {
   ): Promise<any> {
     if (!this.db) throw new Error('Database not initialized');
 
-    const { graph } = this._buildGraphologyGraph();
+    const { graph, idOf } = this.db.transaction(() => {
+      const idOf = this.checkNames((entityNames ?? []).map(name => ({ name })));
+      return { graph: this._buildGraphologyGraph().graph, idOf };
+    })();
     if (graph.order === 0) {
       return { metrics: {}, message: 'Knowledge graph is empty' };
     }
@@ -5189,7 +5348,7 @@ export class RAGKnowledgeGraphManager {
     if (entityNames && entityNames.length > 0) {
       const targetIds = new Set<string>();
       for (const name of entityNames) {
-        const id = `entity_${name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '_')}`;
+        const id = idOf(name);
         if (graph.hasNode(id)) targetIds.add(id);
       }
 
@@ -5479,6 +5638,61 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   return { tools };
 });
 
+// An id-only manager import is a trusted operation on local ids. An MCP dump
+// may come from another database where the same id encodes a different name.
+// Require the source pair here. importGraph checks it under the destination lock.
+function assertImportEntityReferences(data: Parameters<RAGKnowledgeGraphManager['importGraph']>[0]): void {
+  const namedIds = new Set<string>();
+  for (const { id, name } of data.entities ?? []) {
+    if (typeof name !== 'string' || !name || (id !== undefined && (typeof id !== 'string' || !id))) {
+      throw new Error('entity_identity_unverified: expected nonempty entity name and string id');
+    }
+    if (id !== undefined) namedIds.add(id);
+  }
+  const requireOwner = (id: string, field: string) => {
+    if (!namedIds.has(id)) throw new Error(`entity_identity_unverified: include the original entities id and name for ${field}`);
+  };
+  // Resolve all references within the incoming dump. A foreign source or event
+  // must never attach to an unrelated local revision merely because its id exists.
+  const roots = new Map<string, string>();
+  const revisions = new Map<string, string>();
+  const unverified = (field: string) => new Error(`entity_identity_unverified: include matching source rows for ${field}`);
+  const valid = (id: unknown) => typeof id === 'string' && id.length > 0 && !/[\uD800-\uDFFF]/u.test(id);
+  for (const root of data.observation_roots ?? []) {
+    requireOwner(root.entity_id, 'observation_roots.entity_id');
+    if (!valid(root.root_id) || (roots.has(root.root_id) && roots.get(root.root_id) !== root.entity_id)) {
+      throw unverified('observation_roots.root_id');
+    }
+    roots.set(root.root_id, root.entity_id);
+  }
+  for (const row of data.entity_observations ?? []) {
+    requireOwner(row.entity_id, 'entity_observations.entity_id');
+    if (roots.get(row.root_id) !== row.entity_id || !valid(row.observation_id) ||
+        (revisions.has(row.observation_id) && revisions.get(row.observation_id) !== row.root_id)) {
+      throw unverified('entity_observations.root_id');
+    }
+    revisions.set(row.observation_id, row.root_id);
+  }
+  for (const row of data.entity_observations ?? []) {
+    if (row.supersedes_id != null && revisions.get(row.supersedes_id) !== row.root_id) {
+      throw unverified('entity_observations.supersedes_id');
+    }
+  }
+  for (const source of data.observation_sources ?? []) {
+    if (!revisions.has(source.observation_id)) throw unverified('observation_sources.observation_id');
+  }
+  for (const event of data.observation_events ?? []) {
+    if (!roots.has(event.root_id)) throw unverified('observation_events.root_id');
+    for (const key of ['from_id', 'to_id']) {
+      if (event[key] != null && revisions.get(event[key]) !== event.root_id) throw unverified(`observation_events.${key}`);
+    }
+  }
+  for (const edge of data.relations ?? []) {
+    requireOwner(edge.source_entity, 'relations.source_entity');
+    requireOwner(edge.target_entity, 'relations.target_entity');
+  }
+}
+
 // Enhanced tool call handler with validation
 server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
   const { name, arguments: args } = request.params;
@@ -5603,8 +5817,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
       // NEW: Export/Import tools
       case "exportGraph":
         return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.exportGraph(), null, 2) }] };
-      case "importGraph":
-        return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.importGraph((validatedArgs as any).data, { merge: (validatedArgs as any).merge !== false }), null, 2) }] };
+      case "importGraph": {
+        const { data, merge } = validatedArgs as any;
+        assertImportEntityReferences(data);
+        return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.importGraph(data, { merge: merge !== false }), null, 2) }] };
+      }
 
       // NEW: Migration tools
       case "getMigrationStatus":
