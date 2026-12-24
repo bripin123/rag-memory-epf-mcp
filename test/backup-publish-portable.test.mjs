@@ -7,7 +7,7 @@
 // 이 테스트는 하드링크 없는 FS 를 흉내내지 않는다 — 그럴 필요가 없도록 코드에서
 // 분기 자체를 없앴기 때문이다. 대신 (1) 그 분기가 되돌아오지 않는지 정적으로 확인하고
 // (2) 발행 계약(no-clobber · 슬롯 순환 · fail-closed · 게시본 유효성)이 그대로인지 잰다.
-import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -29,8 +29,10 @@ const ok = (cond, msg) => { console.log(`${cond ? '✔' : '✖'} ${msg}`); if (!
 
 const dir = mkdtempSync(join(tmpdir(), 'ragbk-'));
 const dbPath = join(dir, 'test.db');
-const seed = () => {
-  const db = new Database(dbPath);
+const seed = (file = dbPath) => {
+  const db = new Database(file);
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY);
+           INSERT OR IGNORE INTO schema_migrations VALUES (14)`);
   db.exec(`CREATE TABLE IF NOT EXISTS entities (id TEXT PRIMARY KEY, name TEXT)`);
   db.prepare(`INSERT OR IGNORE INTO entities VALUES (?,?)`).run('e1', 'x');
   return db;
@@ -42,7 +44,7 @@ try {
     const db = seed();
     const r = await backupBeforeMigration(db, dbPath, [15], 14);
     ok(r !== null && existsSync(r.path), `복구점 발행됨 (${r && r.path.split('/').pop()})`);
-    ok(!existsSync(`${dbPath}.v14.bak.partial-${process.pid}`), 'tmp 가 남지 않음');
+    ok(!readdirSync(dir).some(name => name.includes('.bak.partial-')), 'tmp 가 남지 않음');
     const v = new Database(r.path, { readonly: true });
     const n = v.prepare(`SELECT COUNT(*) c FROM entities`).get().c;
     v.close();
@@ -74,9 +76,7 @@ try {
   {
     const dir2 = mkdtempSync(join(tmpdir(), 'ragbk2-'));
     const p2 = join(dir2, 'test2.db');
-    const db = new Database(p2);
-    db.exec(`CREATE TABLE entities (id TEXT PRIMARY KEY)`);
-    db.prepare(`INSERT INTO entities VALUES ('a')`).run();
+    const db = seed(p2);
     const r = await backupBeforeMigration(db, p2, [15], 14);
     ok(existsSync(r.path), '정상 발행 (대조군)');
     // 게시본을 손상시키고 verifyRecoveryPoint 가 그것을 복구점으로 인정하지 않는지

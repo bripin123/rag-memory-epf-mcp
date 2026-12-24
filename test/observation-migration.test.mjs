@@ -339,6 +339,8 @@ for (const [label, make] of [
   const dir = mkdtempSync(join(tmpdir(), 'rag-obs-prev12-'));
   const dbPath = join(dir, 'test.db');
   const seed = new Database(dbPath);
+  seed.exec(`CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_migrations VALUES (11)`);
   seed.exec(`CREATE TABLE entities (id TEXT PRIMARY KEY, name TEXT, observations TEXT)`);
   seed.prepare(`INSERT INTO entities VALUES ('entity_old','Old','["legacy"]')`).run();
   seed.close();

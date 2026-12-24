@@ -31,6 +31,12 @@ const MAX_RECOVERY_POINTS = 3;
 // 실패는 전부 throw = fail-closed. 백업 없이 스키마를 바꾸지 않는다:
 // 이 프로젝트군은 non-git 환경(Google Drive 폴더)에 배포되어 git 롤백이 없다.
 //
+// Two retries absorb a transient writer without recopying a hot database indefinitely.
+const MAX_BACKUP_ATTEMPTS = 3;
+class SourceChanged extends Error {
+  constructor() { super('migration refused: database changed during backup'); }
+}
+
 type RecoveryPoint = { path: string; sha256: string };
 type Publish = (version: number) => RecoveryPoint | null;
 
@@ -47,30 +53,46 @@ export async function withMigrationBackup<T>(
     SELECT data_version, schema_version, total_changes() AS changes
     FROM pragma_data_version, pragma_schema_version
   `).get() as { data_version: number; schema_version: number; changes: number };
-  const before = revision();
-  const tmp = onDisk && hasAnyUserRows(db) ? `${dbPath}.bak.partial-${process.pid}-${randomUUID()}` : null;
-  try {
-    if (tmp) await db.backup(tmp);
-    return db.transaction(() => run(version => {
-      if (!onDisk) return null;
-      if (!tmp) {
-        // A peer may have populated the file after the optimistic empty check.
-        if (hasAnyUserRows(db)) throw new Error('migration refused: database changed during backup');
-        return null;
+  for (let attempt = 1; ; attempt++) {
+    const before = revision();
+    const tmp = onDisk && hasAnyUserRows(db) ? `${dbPath}.bak.partial-${process.pid}-${randomUUID()}` : null;
+    let retry: SourceChanged | undefined;
+    let cleaned = true;
+    try {
+      if (tmp) await db.backup(tmp);
+      return db.transaction(() => run(version => {
+        if (!onDisk) return null;
+        if (!tmp) {
+          // A peer may have populated the file after the optimistic empty check.
+          if (hasAnyUserRows(db)) throw new SourceChanged();
+          return null;
+        }
+        const current = revision();
+        if (before.data_version !== current.data_version || before.schema_version !== current.schema_version ||
+            before.changes !== current.changes) {
+          throw new SourceChanged();
+        }
+        verifyRecoveryPoint(tmp, version);
+        const target = publishNoClobber(tmp, `${dbPath}.v${version}.bak`, version);
+        const sha256 = streamSha256(target);
+        console.error(`  ├─ 🛟 backup ${target} (sha256 ${sha256.slice(0, 12)}…)`);
+        return { path: target, sha256 };
+      })).immediate();
+    } catch (error) {
+      // Only the pre-publication source check can request another snapshot.
+      // Never replay a migration or retry a failed integrity/slot check.
+      if (!(error instanceof SourceChanged) || attempt >= MAX_BACKUP_ATTEMPTS) throw error;
+      retry = error;
+    } finally {
+      try {
+        if (tmp && existsSync(tmp)) unlinkSync(tmp);
+      } catch (error) {
+        cleaned = false;
+        console.warn('Could not remove private migration backup:', error);
       }
-      const current = revision();
-      if (before.data_version !== current.data_version || before.schema_version !== current.schema_version ||
-          before.changes !== current.changes) {
-        throw new Error('migration refused: database changed during backup');
-      }
-      verifyRecoveryPoint(tmp, version);
-      const target = publishNoClobber(tmp, `${dbPath}.v${version}.bak`, version);
-      const sha256 = streamSha256(target);
-      console.error(`  ├─ 🛟 backup ${target} (sha256 ${sha256.slice(0, 12)}…)`);
-      return { path: target, sha256 };
-    })).immediate();
-  } finally {
-    if (tmp && existsSync(tmp)) unlinkSync(tmp);
+    }
+    // Do not accumulate private copies if the old one cannot be removed.
+    if (!cleaned) throw retry;
   }
 }
 
@@ -93,10 +115,9 @@ function verifyRecoveryPoint(path: string, expectedVersion: number): void {
     const n = v.prepare(`SELECT COUNT(*) c FROM sqlite_master`).get() as { c: number };
     if (!n || n.c === 0) throw new Error('migration backup has empty schema');
 
-    if (v.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations'").get()) {
-      const version = v.prepare('SELECT COALESCE(MAX(version), 0) FROM schema_migrations').pluck().get();
-      if (version !== expectedVersion) throw new Error('migration backup has a different schema version');
-    }
+    const hasLedger = v.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations'").get();
+    const version = hasLedger ? v.prepare('SELECT COALESCE(MAX(version), 0) FROM schema_migrations').pluck().get() : 0;
+    if (version !== expectedVersion) throw new Error('migration backup has a different schema version');
 
     const fts = (v.prepare(
       `SELECT name FROM sqlite_schema WHERE type='table' AND sql LIKE '%USING fts5%'`)
@@ -159,7 +180,6 @@ function publishNoClobber(tmp: string, base: string, version: number): string {
       try { unlinkSync(slot); } catch { /* 정리 실패는 원인을 가리지 않는다 */ }
       throw e;
     }
-    unlinkSync(tmp);
     return slot;
   }
   throw slotsFullError(base);

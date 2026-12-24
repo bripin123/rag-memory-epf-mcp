@@ -351,8 +351,13 @@ outside the transaction. Under BEGIN IMMEDIATE, `MigrationManager.runMigrations`
 rechecks the versions and only the process with outstanding work publishes a backup.
 An empty file must still be empty under the reservation. Check logical tables,
 including virtual tables, since empty FTS and vec0 tables have internal metadata.
-For populated files, reject a changed source while work remains. Check the schema
-version in the private and published copies when the version table exists. Publish
+For populated files, reject a changed snapshot while work remains. Only this
+pre-publication failure can trigger a fresh copy, at most twice after the initial
+attempt. Recheck the outstanding versions under the writer reservation each time.
+If the source keeps changing or an obsolete copy cannot be removed, refuse the
+upgrade. Cleanup failures warn and preserve the original outcome, including a
+peer's completed migration. Treat a missing version table as version zero when
+checking both the private and published copies. Publish
 before creating even the version table. Apply the batch and record its steps in
 the same transaction. A failed batch rolls back and leaves its published recovery
 point. Peers with no remaining steps discard their private copies.

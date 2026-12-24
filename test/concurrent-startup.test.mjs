@@ -10,6 +10,9 @@ import * as sqliteVec from 'sqlite-vec';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { backupBeforeMigration } from '../dist/src/backup/preflight.js';
 import { MigrationManager } from '../dist/src/migrations/migration-manager.js';
 import { migrations } from '../dist/src/migrations/migrations.js';
 
@@ -249,34 +252,121 @@ async function fullSlots(dir) {
   } finally { manager.cleanup(); }
 }
 
-// A successful copy is insufficient if the source changes before publication.
-// Refuse the migration rather than advance the schema with an obsolete backup.
-async function changedDuringCopy(dir) {
-  const path = join(dir, 'changed');
+// The retry must copy the changed source, discard every obsolete snapshot,
+// and refuse to migrate a source that keeps changing.
+async function changedDuringCopy(dir, mode) {
+  const path = join(dir, mode);
   seed(path, 12, true);
   process.env.DB_FILE_PATH = path;
   process.env.RAG_MEMORY_NO_AUTOSTART = '1';
-  const { RAGKnowledgeGraphManager } = await import('../dist/index.js?changed');
+  const { RAGKnowledgeGraphManager } = await import('../dist/index.js?copy=' + mode);
   const manager = new RAGKnowledgeGraphManager();
   const backup = Database.prototype.backup;
-  let injected = false;
-  Database.prototype.backup = async function (...args) {
-    const result = await backup.apply(this, args);
+  const temps = [];
+  Database.prototype.backup = async function (dest, ...args) {
+    assert(temps.every(p => !existsSync(p)), 'previous private copy still present at retry');
+    temps.push(dest);
+    const result = await backup.call(this, dest, ...args);
     const peer = new Database(path);
     try {
-      peer.prepare('UPDATE entities SET observations = ?').run('["newer"]');
-      injected = true;
+      if (mode === 'continuous' || temps.length === 1) {
+        peer.prepare('UPDATE entities SET observations = ?').run(JSON.stringify(['revision-' + temps.length]));
+      } else if (mode === 'peer') {
+        for (const step of migrations.filter(m => m.version > 12)) applyStep(peer, step);
+      }
     } finally { peer.close(); }
     return result;
   };
   try {
-    await assert.rejects(manager.initialize({ skipModel: true }), /changed during backup/);
-    assert(injected);
-    assert.equal(manager.db.prepare('SELECT max(version) FROM schema_migrations').pluck().get(), 12);
-    assert.deepEqual(backups(path), []);
+    const run = manager.initialize({ skipModel: true });
+    if (mode === 'continuous') {
+      await assert.rejects(run, /changed during backup/);
+      assert.equal(temps.length, 3);
+      assert.equal(manager.db.prepare('SELECT max(version) FROM schema_migrations').pluck().get(), 12);
+      assert.deepEqual(backups(path), []);
+    } else {
+      await run;
+      assert.equal(temps.length, 2);
+      assert.equal(manager.db.prepare('SELECT max(version) FROM schema_migrations').pluck().get(), 14);
+      assert.deepEqual(manager.db.prepare('SELECT content FROM entity_observations').pluck().all(), ['revision-1']);
+      if (mode === 'peer') assert.deepEqual(backups(path), []);
+      else {
+        assert.deepEqual(backups(path), [mode + '.v12.bak']);
+        const saved = new Database(path + '.v12.bak', { readonly: true });
+        try {
+          assert.equal(saved.prepare('SELECT max(version) FROM schema_migrations').pluck().get(), 12);
+          assert.equal(saved.prepare('SELECT observations FROM entities').pluck().get(), '["revision-1"]');
+        } finally { saved.close(); }
+      }
+    }
+    assert(temps.every(p => !existsSync(p)));
   } finally {
     Database.prototype.backup = backup;
     manager.cleanup();
+    console.log(mode, 'copies attempted', temps.length);
+  }
+}
+
+async function checkVersion(dir, recorded) {
+  const path = join(dir, 'mismatch-' + recorded);
+  const db = new Database(path);
+  try {
+    db.exec('CREATE TABLE example(value); INSERT INTO example VALUES(1)');
+    if (recorded) db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations VALUES(11)');
+    await assert.rejects(backupBeforeMigration(db, path, [13], 12), /different schema version/);
+    assert.deepEqual(backups(path), []);
+    assert(!readdirSync(dir).some(f => f.startsWith(basename(path) + '.bak.partial-')));
+    const version = recorded ? 11 : 0;
+    const result = await backupBeforeMigration(db, path, [13], version);
+    assert.equal(result.path, path + '.v' + version + '.bak');
+  } finally { db.close(); }
+}
+
+// Simulate a locked private file without depending on POSIX/Windows delete semantics.
+async function cleanupFailure(dir, mode) {
+  const path = join(dir, 'cleanup-' + mode);
+  seed(path, 12, true);
+  const db = new Database(path);
+  const backup = db.backup.bind(db);
+  const unlink = fs.unlinkSync;
+  let failedDeletes = 0;
+  fs.unlinkSync = file => {
+    if (String(file).startsWith(path + '.bak.partial-')) {
+      failedDeletes++;
+      throw Object.assign(new Error('injected busy unlink'), { code: 'EBUSY' });
+    }
+    return unlink(file);
+  };
+  syncBuiltinESMExports();
+  try {
+    db.backup = async (...args) => {
+      const result = await backup(...args);
+      if (mode === 'error') throw new Error('original copy error');
+      if (mode === 'stale') db.prepare('UPDATE entities SET observations = ?').run('["changed"]');
+      if (mode === 'peer') {
+        const peer = new Database(path);
+        try {
+          for (const step of migrations.filter(m => m.version > 12)) applyStep(peer, step);
+        } finally { peer.close(); }
+      }
+      return result;
+    };
+    const manager = new MigrationManager(db);
+    for (const step of migrations) manager.addMigration(step);
+    if (mode === 'error') await assert.rejects(manager.runMigrations(), /^Error: original copy error$/);
+    else if (mode === 'stale') await assert.rejects(manager.runMigrations(), /changed during backup/);
+    else {
+      const result = await manager.runMigrations();
+      assert.equal(result.applied, mode === 'peer' ? 0 : 2);
+      assert.equal(result.currentVersion, 14);
+    }
+    assert.equal(failedDeletes, 1);
+    assert.equal(manager.getCurrentVersion(), mode === 'error' || mode === 'stale' ? 12 : 14);
+    assert.equal(backups(path).length, mode === 'writer' ? 1 : 0);
+  } finally {
+    fs.unlinkSync = unlink;
+    syncBuiltinESMExports();
+    db.close();
   }
 }
 
@@ -365,7 +455,15 @@ if (process.argv[2] === 'engine') {
     expiry: () => walPolicy('expiry'),
     other: () => walPolicy('other'),
     full: () => fullSlots(dir),
-    changed: () => changedDuringCopy(dir),
+    changed: () => changedDuringCopy(dir, 'once'),
+    continuous: () => changedDuringCopy(dir, 'continuous'),
+    peerDuringRetry: () => changedDuringCopy(dir, 'peer'),
+    noLedger: () => checkVersion(dir, false),
+    wrongLedger: () => checkVersion(dir, true),
+    cleanupError: () => cleanupFailure(dir, 'error'),
+    cleanupStale: () => cleanupFailure(dir, 'stale'),
+    cleanupPeer: () => cleanupFailure(dir, 'peer'),
+    cleanupWriter: () => cleanupFailure(dir, 'writer'),
     receipt,
     completed: () => receipt(true),
     late2: () => boot(join(dir, 'late2'), 'late', 2),
