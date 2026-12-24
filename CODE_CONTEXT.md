@@ -365,9 +365,21 @@ opens of a migrated DB preserved its SHA-256 with an empty WAL. Keep the regress
 for an exhausted backup directory on an unversioned populated DB: even reading
 migration status must leave its schema untouched.
 
-**Host disconnect (T7 R3, macOS 2026-12-24).** The stdio transport reads data and
-errors. A download-lock poll can outlive stdin. After connecting, main sends EOF
-(including an already ended stream) and signals through the same idempotent shutdown.
+**Host disconnect (T7 R3, macOS 2026-12-24).** EOF closes the input half of
+stdio. After connection, including when stdin has already ended, yield one event
+loop turn for SDK dispatch. Wait for active tools and queued stdout before closing
+the transport. The SDK cancels pending replies on close. There is no engine time
+limit for this drain: a slow migration or embedding can still need the DB. A stuck
+tool or blocked consumer can therefore require a signal. Signals and fatal errors
+bypass the drain and use the same one-shot shutdown. Background model loading
+alone never delays entry into shutdown.
+
+`test/stdin-eof.test.mjs` sends rollback plus migration or a delayed embedding
+and immediately ends input. Check replies, schema and searchable vector contents.
+Pass an external mcp-proxy.cjs path to repeat both cases through the default proxy.
+In the macOS checks, real BGE-M3 inference also retained a verified vector and
+both replies on both paths.
+
 The WAL checkpoint and write notification run before the first await. Gate shutdown
 aborts the lock wait. Keep the settle timer referenced while work is pending and
 clear it in `finally` (`src/shutdown.ts`). Otherwise even a completed reconciliation

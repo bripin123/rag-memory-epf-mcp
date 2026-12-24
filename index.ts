@@ -1126,6 +1126,7 @@ export class RAGKnowledgeGraphManager {
   reopenCount = 0;
   private reopenTimes: number[] = [];
   private inFlight = 0;                       // tool calls running (reopen waits for them)
+  get hasActiveTools(): boolean { return this.inFlight > 0; }
   private pendingReopen: string | null = null;
   private walMismatchTicks = 0;              // a swap must be seen on 2 consecutive ticks
   private walWatchPausedUntil = 0;           // storm brake for the inode watch
@@ -5915,9 +5916,11 @@ async function main() {
     // case: a model load/download still pending after the settle deadline
     // (un-abortable fetch would hold the loop forever) — see shutdownAll.
     let shuttingDown = false;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
+      clearTimeout(drainTimer);
       ragKgManager.shuttingDown = true; // no reopen inside the exit window (wal-sidecar-guard)
       // Synchronously, before anything is awaited: a host may SIGKILL before the settle
       // sequence below completes (codex: ~185 ms after SIGTERM).
@@ -5940,11 +5943,22 @@ async function main() {
     ragKgManager.onFatal = shutdown; // a database that cannot be reopened ends the server (wal-sidecar-guard)
     ragKgManager.startWalKeeper();
     process.on('exit', () => { try { ragKgManager.cleanup(); } catch { /* idempotent */ } });
-    // StdioServerTransport listens for data and errors. EOF alone would leave
-    // the model download lock poller alive, especially on a Windows host exit.
-    // Input may already have ended while server.connect() was settling.
-    if (process.stdin.readableEnded) shutdown();
-    else process.stdin.once('end', shutdown);
+    // EOF closes the input half only. The SDK dispatches requests and writes
+    // responses in promise continuations. Yield a turn before checking both
+    // tool work and queued output. Closing the server earlier cancels replies.
+    // No tool deadline here: large backups and inference must finish. Signals
+    // and fatal errors still bypass the drain. Background loading never blocks it.
+    const drain = () => {
+      if (shuttingDown) return;
+      if (ragKgManager.hasActiveTools || (!process.stdout.destroyed && process.stdout.writableLength > 0)) {
+        drainTimer = setTimeout(drain, 10);
+        return;
+      }
+      shutdown();
+    };
+    const onEof = () => setImmediate(drain);
+    if (process.stdin.readableEnded) onEof();
+    else process.stdin.once('end', onEof);
     console.error('🛡️ shutdown handlers registered'); // deterministic handler-ready marker (5R test residual)
   } catch (error) {
     console.error("Failed to initialize server:", error);
