@@ -59,6 +59,7 @@
 //      `suite/FREEZE.md` and its hash still matches (R9's "holdout 전 동결"). Writing POWER.md is
 //      not freezing it.
 
+import { pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { CORPORA, EVAL_DIR, REPO_ROOT } from './lib/paths.mjs';
@@ -717,4 +718,5 @@ function main() {
   if (!followup.exists) die(26, 'FOLLOWUP_CHANGE_MISSING', `specs/changes/${followup.slug}/proposal.md — delta R11 requires the selected branch's follow-up change in the same commit. DECISION.md was written; open the change and re-run.`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.platform === 'win32' ? process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+                                 : import.meta.url === `file://${process.argv[1]}`) main();

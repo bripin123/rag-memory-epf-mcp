@@ -126,6 +126,24 @@ const paths = [
       await sleep(IDLE_CHECKPOINT_BOUND_MS); st.child.kill('SIGKILL'); await waitExit(st, 5_000, 'hardkill'); } },
 ];
 
+// Windows has no POSIX signal path. Exercise a real host disconnect and a
+// host that gives it only the same 150 ms grace window before TerminateProcess.
+if (isWin) paths.push(
+  { name: 'stdin-eof', async end(st) {
+    st.child.stdin.end();
+    const r = await waitExit(st, 15_000, 'stdin-eof');
+    assert.equal(r.signal, null);
+    assert.equal(r.code, 0, 'natural exit on stdin EOF');
+  } },
+  { name: 'stdin-grace', async end(st) {
+    st.child.stdin.end();
+    await sleep(CODEX_GRACE_MS);
+    if (!st.exited) st.child.kill('SIGKILL');
+    const r = await waitExit(st, 5_000, 'stdin-grace');
+    assert.ok(r.signal === 'SIGKILL' || (r.signal === null && r.code === 0));
+  } },
+);
+
 // WAL_EXIT_ONLY=<name> runs one path (used to take a per-path baseline).
 const only = process.env.WAL_EXIT_ONLY;
 let ran = 0, skipped = 0;

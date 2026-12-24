@@ -23,7 +23,7 @@ function bootBanner(cwd, env) {
   return new Promise((res, rej) => {
     const child = spawn(process.execPath, [entry], {
       cwd,
-      env: { ...process.env, RAG_MEMORY_NO_AUTOSTART: undefined, RAG_MEMORY_MODEL_CACHE_DIR: '/dev/null/rag-dbpath-nope', ...env },
+      env: { ...process.env, RAG_MEMORY_NO_AUTOSTART: undefined, RAG_MEMORY_MODEL_CACHE_DIR: process.platform === 'win32' ? join(entry, 'no-cache') : '/dev/null/rag-dbpath-nope', ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     // never leak DB_FILE_PATH from the outer environment into the "unset" scenario

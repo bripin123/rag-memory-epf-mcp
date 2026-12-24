@@ -171,8 +171,16 @@ const P = { priority: 'interactive' };
   let open; const gateOpen = new Promise(r => { open = r; });
   const { c, loadModel } = fakeLoader({ beforeLoad: () => gateOpen });
   const g = new EmbeddingGate({ mode: 'lazy', loadModel, loadWaitMs: 30 });
-  const e = await g.embed('x', P).catch(x => x);
-  assert.equal(e.code, 'MODEL_NOT_READY', 'bounded wait must reject not-ready');
+  // The caller's 30 ms timer is unref'd. The fake loader has no I/O handle
+  // to keep Node alive. Fail explicitly if that timer never settles the call.
+  let timer;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('caller did not stop waiting for the load')), 2000);
+    });
+    const e = await Promise.race([g.embed('x', P).catch(x => x), deadline]);
+    assert.equal(e.code, 'MODEL_NOT_READY', 'bounded wait must reject not-ready');
+  } finally { clearTimeout(timer); }
   open();
   await g.start();
   assert.equal(c.loads, 1, 'wait timeout started a second load');

@@ -18,7 +18,7 @@ console.log('  OK: cache dir resolution matrix');
 // (d) preflight
 const base = mkdtempSync(join(tmpdir(), 'rag-cache-'));
 assert.equal(preflightCacheDir(join(base, 'ok')).ok, true);
-const bad = preflightCacheDir('/dev/null/nope');
+const bad = preflightCacheDir(process.platform === 'win32' ? join(import.meta.filename, 'no-cache') : '/dev/null/nope');
 assert.equal(bad.ok, false);
 assert.ok(bad.error, 'preflight failure must carry error text');
 console.log('  OK: preflight mkdir + write probe');

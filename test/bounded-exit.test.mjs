@@ -47,17 +47,23 @@ const entry = join(here, '..', 'dist', 'index.js');
   });
   await waitMarker(/shutdown handlers registered/, 'handlers-ready');
   await waitMarker(/acquiring model download lock/, 'lock-wait entered');
-  child.kill('SIGTERM');
+  // Windows child.kill('SIGTERM') terminates the process without running JS handlers.
+  const win = process.platform === 'win32';
+  const closed = win && new Promise(resolve => child.once('close', resolve));
+  if (win) child.stdin.end();
+  else child.kill('SIGTERM');
   const { code, signal } = await new Promise((res) => {
     const t = setTimeout(() => { child.kill('SIGKILL'); res({ code: 'hang', signal: null }); }, 8000);
     child.on('exit', (c, s) => { clearTimeout(t); res({ code: c, signal: s }); });
   });
+  if (win) await closed;  // drain stderr and wait for the timed-out child before releasing the lock
   holder.release();
-  assert.notEqual(code, 'hang', `lock-waiting server hung on SIGTERM\nstderr: ${stderrBuf.slice(-400)}`);
+  assert.notEqual(code, 'hang', `lock-waiting server hung on ${win ? 'stdin EOF' : 'SIGTERM'}\nstderr: ${stderrBuf.slice(-400)}`);
   assert.equal(signal, null, `terminated by default signal death (signal=${signal}) — handler never ran`);
   assert.equal(code, 0, `natural exit expected code 0, got ${code}`);
   assert.ok(!/bounded exit/.test(stderrBuf), 'abortable lock wait must exit NATURALLY, not via the bounded branch');
-  console.log('  OK: SIGTERM during lock wait -> abort -> natural exit (code 0, no signal death)');
+  if (win) assert.match(stderrBuf, /Cleaning up\.\.\./, 'EOF must enter shutdownAll during the lock wait');
+  console.log(`  OK: ${win ? 'stdin EOF' : 'SIGTERM'} during lock wait -> abort -> natural exit (code 0, no signal death)`);
   rmSync(dir, { recursive: true, force: true });
 }
 

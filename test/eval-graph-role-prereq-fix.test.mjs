@@ -28,10 +28,11 @@ import { mkdtempSync, mkdirSync, cpSync, copyFileSync, writeFileSync, readFileSy
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import Database from 'better-sqlite3';
 
+const modulePath = p => process.platform === 'win32' ? pathToFileURL(p).href : p;
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const SRC = join(REPO, 'eval', 'graph-role');
 const TMP = realpathSync(tmpdir());
@@ -47,7 +48,7 @@ function sandbox(prefix, scripts) {
   cpSync(join(SRC, 'lib'), join(dir, 'lib'), { recursive: true });
   for (const s of scripts) copyFileSync(join(SRC, s), join(dir, s));
   copyFileSync(join(SRC, 'thresholds.json'), join(dir, 'thresholds.json'));
-  symlinkSync(join(REPO, 'node_modules'), join(dir, 'node_modules'), 'dir');
+  symlinkSync(join(REPO, 'node_modules'), join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   return dir;
 }
 function teardown(dir) {
@@ -176,7 +177,7 @@ test('(2) sqlite3 -readonly CANNOT open a WAL database whose -shm is absent — 
 });
 
 test('(2) snapshot.mjs chooses read-only when a -shm is present and falls back, recorded, when it is not', async () => {
-  const mod = await import(join(SRC, 'snapshot.mjs'));
+  const mod = await import(modulePath(join(SRC, 'snapshot.mjs')));
   assert.equal(typeof mod.chooseOpenMode, 'function', 'snapshot.mjs must export chooseOpenMode for this to be testable');
   assert.equal(mod.chooseOpenMode({ shmPresent: true }), 'read-only');
   assert.equal(mod.chooseOpenMode({ shmPresent: false }), 'read-write');
@@ -195,7 +196,7 @@ test('(3) link-audit-sample keeps provenance out of the judge file and puts it i
              INSERT INTO chunk_metadata VALUES ('c1','d1','document','Alpha appears here'),('c2','d2','document','nothing literal here');
              INSERT INTO chunk_entities VALUES (1,1),(1,2),(2,2);`);
     db.close();
-    const mod = await import(join(dir, 'link-audit-sample.mjs') + `?t=${Date.now()}`);
+    const mod = await import(modulePath(join(dir, 'link-audit-sample.mjs')) + `?t=${Date.now()}`);
     const { rows } = mod.run('hub');
     const judged = readJsonl(join(dir, 'links', 'hub.links.judge.jsonl'));
     const key = readJsonl(join(dir, 'links', 'hub.links.key.jsonl'));
@@ -222,7 +223,7 @@ test('(3) link-audit-merge joins provenance from the key file and marks the run 
     writeJsonl(join(dir, 'links', 'hub.links.key.jsonl'), [{ jid: 'hub-L1', provenance: 'name' }, { jid: 'hub-L2', provenance: 'nonliteral' }]);
     writeJsonl(join(dir, 'links', 'hub.links.judge-A.jsonl'), [{ jid: 'hub-L1', mention: 1 }, { jid: 'hub-L2', mention: 0 }]);
     writeFileSync(join(dir, 'links', 'hub.links.prevalence.json'), JSON.stringify({ low: 10, mid: 0, high: 0 }) + '\n');
-    const mod = await import(join(dir, 'link-audit-merge.mjs') + `?t=${Date.now()}`);
+    const mod = await import(modulePath(join(dir, 'link-audit-merge.mjs')) + `?t=${Date.now()}`);
     const res = mod.run('hub');
     assert.equal(res.blinding, 'blinded');
     assert.equal(res.by_provenance.name.precision, 1);

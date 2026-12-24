@@ -184,6 +184,9 @@ console.log('  OK: status enum');
   console.log('  OK: T2c active-order (isolated)');
 }
 
-mgr.close?.();
+if (process.platform === 'win32') {
+  mgr.cleanup();
+  assert.equal(db.open, false, 'close SQLite before removing the test directory');
+} else mgr.close?.();
 rmSync(dir, { recursive: true, force: true });
 console.log('observation-schema: ALL OK');

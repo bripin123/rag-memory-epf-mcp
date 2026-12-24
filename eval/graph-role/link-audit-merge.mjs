@@ -33,6 +33,7 @@
 // still carries the label in-row; that is accepted so old runs remain reproducible, but the result
 // records blinding:'broken-legacy' so a by_provenance split from such a run is never mistaken for a
 // blinded one. Neither source present is a setup error, not a reason to emit a silent null.
+import { pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CORPORA, EVAL_DIR } from './lib/paths.mjs';
@@ -178,7 +179,8 @@ export function run(label) {
   return res;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.platform === 'win32' ? process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+                                 : import.meta.url === `file://${process.argv[1]}`) {
   const label = process.argv[2];
   if (!CORPORA[label]) { console.error('usage: link-audit-merge.mjs <hub|uap|hal>'); process.exit(2); }
   run(label);

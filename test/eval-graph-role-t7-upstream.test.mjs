@@ -34,7 +34,7 @@ function sandbox() {
   for (const sub of ['suite', 'out', 'dbs']) mkdirSync(join(dir, sub), { recursive: true });
   cpSync(join(SRC, 'lib'), join(dir, 'lib'), { recursive: true });
   copyFileSync(join(SRC, SCRIPT), join(dir, SCRIPT));
-  symlinkSync(join(REPO, 'node_modules'), join(dir, 'node_modules'), 'dir');
+  symlinkSync(join(REPO, 'node_modules'), join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   return dir;
 }
 function teardown(dir) {

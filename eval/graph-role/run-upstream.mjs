@@ -11,6 +11,7 @@
 // explicit `skipped`/`skipped_metrics` marker, so a consumer can never read "not measured" as 0.
 // The structural metrics (seed recall, edge validity, encoded-path coverage) need no gold and are
 // computed either way; they are the upstream-first evidence this run exists to produce.
+import { pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -144,7 +145,8 @@ export function run(label) {
   return out;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.platform === 'win32' ? process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+                                 : import.meta.url === `file://${process.argv[1]}`) {
   const label = process.argv[2];
   if (!CORPORA[label]) { console.error('usage: run-upstream.mjs <hub|uap|hal>'); process.exit(2); }
   run(label);

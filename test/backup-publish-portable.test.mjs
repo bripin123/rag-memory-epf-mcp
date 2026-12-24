@@ -82,8 +82,12 @@ try {
     // 게시본을 손상시키고 verifyRecoveryPoint 가 그것을 복구점으로 인정하지 않는지
     writeFileSync(r.path, Buffer.from('not a sqlite file'));
     let rejected = false;
-    try { new Database(r.path, { readonly: true }).pragma('quick_check', { simple: true }); }
-    catch { rejected = true; }
+    let probe;
+    try {
+      probe = new Database(r.path, { readonly: true });
+      probe.pragma('quick_check', { simple: true });
+    } catch { rejected = true; }
+    finally { if (process.platform === 'win32') probe?.close(); }
     ok(rejected, '손상된 파일은 유효한 DB 로 열리지 않는다 (검증이 잡을 대상)');
     db.close(); rmSync(dir2, { recursive: true, force: true });
   }

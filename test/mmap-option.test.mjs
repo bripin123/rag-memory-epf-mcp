@@ -20,7 +20,7 @@ function bootMmap(env) {
     const dir = mkdtempSync(join(tmpdir(), 'rag-mmap-'));
     const child = spawn(process.execPath, [entry], {
       cwd: dir,
-      env: { ...process.env, RAG_MEMORY_NO_AUTOSTART: undefined, RAG_MEMORY_MODEL_CACHE_DIR: '/dev/null/rag-mmap-nope', DB_FILE_PATH: join(dir, 't.db'), RAG_MEMORY_MMAP_SIZE: undefined, ...env },
+      env: { ...process.env, RAG_MEMORY_NO_AUTOSTART: undefined, RAG_MEMORY_MODEL_CACHE_DIR: process.platform === 'win32' ? join(entry, 'no-cache') : '/dev/null/rag-mmap-nope', DB_FILE_PATH: join(dir, 't.db'), RAG_MEMORY_MMAP_SIZE: undefined, ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stderr = '';

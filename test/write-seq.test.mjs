@@ -132,8 +132,16 @@ try {
     assertMonotonic(st, 'exit');
     console.log(`  OK: write then SIGTERM -> write-seq ${st.lastSeq()} before exit`);
   } else {
-    st.child.kill('SIGKILL'); await st.exit;
     console.log('  SKIPPED (not run, POSIX signal): write then SIGTERM');
+    const beforeEOF = st.lastSeq();
+    await call(st, 22, 'createEntities', { entities: [{ name: 'WS-2', entityType: 'TEST', observations: ['write-seq exit'] }] });
+    st.child.stdin.end();
+    const closed = await Promise.race([st.closed.then(() => true), sleep(15_000).then(() => false)]);
+    assert.ok(closed, 'stderr never ended after stdin EOF');
+    assert.equal(st.exited.code, 0, 'stdin EOF must exit naturally');
+    assert.ok(st.lastSeq() > beforeEOF, 'write right before stdin EOF was never announced');
+    assertMonotonic(st, 'stdin EOF');
+    console.log('  OK: write then stdin EOF -> write-seq advanced before exit');
   }
   console.log('WRITE-SEQ OK');
 } finally {

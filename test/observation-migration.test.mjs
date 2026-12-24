@@ -41,8 +41,14 @@ async function reopen(dbPath) {
   process.env.DB_FILE_PATH = dbPath;
   const { RAGKnowledgeGraphManager } = await import(`../dist/index.js?v=${seq++}`);
   const mgr = new RAGKnowledgeGraphManager();
-  await mgr.initialize({ skipModel: true });
-  return mgr;
+  try {
+    await mgr.initialize({ skipModel: true });
+    return mgr;
+  } catch (err) {
+    // A failed migration can leave an open SQLite handle. The caller never gets mgr.
+    if (process.platform === 'win32') mgr.cleanup();
+    throw err;
+  }
 }
 
 // --- T15 + T9 + T3: 변환 정확성 (중복 문자열·순서 보존) ---

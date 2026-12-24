@@ -11,8 +11,12 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, renameSync, writeFileSync, copyFileSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, symlinkSync, unlinkSync, linkSync, rmSync } from 'node:fs';
 import Database from 'better-sqlite3';
-import { makeManager, assert } from './helpers/engine-test-db.mjs';
+// 9b resets exitCode after simulating a fatal error. Assertions must throw on every platform.
+import assert from 'node:assert/strict';
+import { makeManager } from './helpers/engine-test-db.mjs';
 
 const ATTR = 'com.apple.fileprovider.ignore#P';
 const isMac = process.platform === 'darwin';
@@ -22,10 +26,47 @@ const readAttr = (p) => {
   catch { return null; }
 };
 const ioErr = () => Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR_WRITE' });
-const swap = (p) => { renameSync(p, p + '.gone-' + Date.now()); writeFileSync(p, ''); };
+// Windows SQLite holds the sidecars without delete sharing. Switch a directory
+// junction instead. Keep the main DB and the other sidecar on the SAME file IDs
+// via hard links. SQLite still holds the old handles when the watcher runs.
+async function windowsFixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'rag-wal-'));
+  const view = join(dir, 'live');
+  const dbPath = join(view, 'test.db');
+  let target = mkdtempSync(join(dir, 'set-'));
+  const mount = () => symlinkSync(target, view, 'junction');
+  mount();
+  process.env.DB_FILE_PATH = dbPath;
+  process.env.RAG_MEMORY_NO_AUTOSTART = '1';
+  const { RAGKnowledgeGraphManager } = await import('../dist/index.js');
+  const manager = new RAGKnowledgeGraphManager();
+  await manager.initialize({ skipModel: true });
+  const swap = (p) => {
+    const next = mkdtempSync(join(dir, 'set-'));
+    const peer = p === dbPath + '-wal' ? '-shm' : '-wal';
+    const ino = f => statSync(f, { bigint: true }).ino;
+    const main = ino(dbPath), other = ino(dbPath + peer), old = ino(p);
+    linkSync(dbPath, join(next, 'test.db'));
+    linkSync(dbPath + peer, join(next, 'test.db' + peer));
+    writeFileSync(join(next, p === dbPath + '-wal' ? 'test.db-wal' : 'test.db-shm'), '');
+    unlinkSync(view);
+    target = next;
+    mount();
+    assert(ino(dbPath) === main && ino(dbPath + peer) === other && ino(p) !== old,
+      'only the requested sidecar changed file ID');
+  };
+  const cleanup = () => {
+    manager.cleanup();
+    unlinkSync(view);
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return { manager, dbPath, dir, cleanup, swap, unmount: () => unlinkSync(view), mount };
+}
 const resetStorm = (m) => { m.reopenTimes = []; m.walWatchPausedUntil = 0; };
 
-const { manager, dbPath, dir, cleanup } = await makeManager();
+const fixture = isWin ? await windowsFixture() : await makeManager();
+const { manager, dbPath, dir, cleanup } = fixture;
+const swap = isWin ? fixture.swap : (p) => { renameSync(p, p + '.gone-' + Date.now()); writeFileSync(p, ''); };
 try {
   const wal = dbPath + '-wal', shm = dbPath + '-shm';
 
@@ -146,12 +187,15 @@ try {
 
   // 9) Reopen failure: the engine stays up, retries with backoff, and recovers.
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
-  if (!isWin && !isRoot) {
+  if (isWin || !isRoot) {
+    // Hide just the private directory alias to force a real open failure.
+    const block = isWin ? fixture.unmount : () => chmodSync(dir, 0o000);
+    const restore = isWin ? fixture.mount : () => chmodSync(dir, 0o755);
     resetStorm(manager);
     const before9 = manager.reopenCount;
-    chmodSync(dir, 0o000);
+    block();
     let ok9 = null;
-    try { ok9 = manager.reopenDb('test-fail'); } finally { chmodSync(dir, 0o755); }
+    try { ok9 = manager.reopenDb('test-fail'); } finally { restore(); }
     assert(ok9 === false && manager.db === null && manager.dbDown?.tries === 1, 'failed reopen leaves db null and records dbDown');
     manager.dbDown.nextAt = 0;
     assert(manager.walTick() === true && manager.db !== null && manager.dbDown === null, 'next tick retries and recovers');
@@ -161,19 +205,19 @@ try {
     resetStorm(manager);
     let fatal = 0;
     manager.onFatal = () => { fatal++; };
-    chmodSync(dir, 0o000);
+    block();
     try {
       manager.reopenDb('test-fail-2');                 // try 1
       manager.dbDown.tries = 9; manager.dbDown.nextAt = 0;
       manager.walTick();                               // try 10 → fatal
-    } finally { chmodSync(dir, 0o755); }
+    } finally { restore(); }
     assert(fatal === 1 && process.exitCode === 1, `10th failed reopen calls onFatal once (fatal=${fatal})`);
     process.exitCode = 0;
     manager.onFatal = null;
     manager.dbDown.tries = 0; manager.dbDown.nextAt = 0;
     assert(manager.walTick() === true && manager.db !== null, 'recovers once the path is readable again');
   } else {
-    console.log('  SKIPPED (Windows or root): chmod-based reopen failure');
+    console.log('  SKIPPED (root): chmod-based reopen failure');
   }
 
   // 9c) A reconciliation cut by a reconnect reruns by itself and completes.

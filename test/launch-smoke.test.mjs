@@ -33,7 +33,7 @@ const child = spawn(process.execPath, [entry], {
     // Unwritable cache dir: the loader's preflight throws BEFORE any network
     // request, so the lazy path is exercised with ZERO downloads (DoD 8) and
     // the gate lands in 'failed' deterministically.
-    RAG_MEMORY_MODEL_CACHE_DIR: '/dev/null/rag-smoke-nope',
+    RAG_MEMORY_MODEL_CACHE_DIR: process.platform === 'win32' ? join(entry, 'no-cache') : '/dev/null/rag-smoke-nope',
   },
   stdio: ['pipe', 'pipe', 'pipe'],
 });
@@ -87,13 +87,16 @@ assert.ok(stderrBuf.includes(`rag-memory-epf-mcp v${PKG_VERSION} | node v`),
 console.log('  OK: startup banner self-report');
 
 // 5) graceful SIGTERM: natural exit, no hang
-child.kill('SIGTERM');
+const win = process.platform === 'win32';
+if (win) child.stdin.end();
+else child.kill('SIGTERM');
 const code = await new Promise((res) => {
-  const t = setTimeout(() => res('hang'), 8000);
+  const t = setTimeout(() => { if (win) child.kill('SIGKILL'); res('hang'); }, 8000);
   child.on('exit', (c) => { clearTimeout(t); res(c); });
 });
-assert.notEqual(code, 'hang', 'process hung after SIGTERM (shutdown contract)');
-console.log(`  OK: graceful SIGTERM exit (code=${code})`);
+if (win) assert.equal(code, 0, 'stdin EOF must exit naturally');
+else assert.notEqual(code, 'hang', 'process hung after SIGTERM (shutdown contract)');
+console.log(`  OK: graceful ${win ? 'stdin EOF' : 'SIGTERM'} exit (code=${code})`);
 
 rmSync(dir, { recursive: true, force: true });
 console.log('LAUNCH OK');
