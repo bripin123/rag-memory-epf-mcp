@@ -113,6 +113,32 @@ path and holder pid (e.g. `.download-<key>.lock`). Verify the holder process
 is genuinely gone or hung (`ps -p <pid>`), then remove the lock file manually;
 the next start becomes a clean download owner.
 
+**stdin EOF (v6.4.8)**: when the host closes stdin, the server runs the same shutdown
+once active tool calls have finished and queued output has been written. An idle
+server exits immediately.
+
+## v6.4.8 (schema v14, unchanged): concurrent startup, migration backup, exit on stdin EOF
+
+Restart the MCP server to pick up the new code. A v14 database needs no conversion.
+
+If several clients open an older database with this release, one server applies the
+pending migrations and the others skip the steps it completed. A populated database
+gets one recovery point, written by the server that migrates. All pending migrations
+run in one transaction, so a failed step leaves the database at its previous version.
+A write that lands while the backup is taken is detected: the server takes a new
+backup, up to twice, and then refuses with `database changed during backup`. If you
+see that message, pause writes to that database and restart the server. This replaces
+the silent gap described under "One process per database while migrating" below.
+
+A forced stop during a migration can leave a temporary file named
+`<db>.bak.partial-<pid>-<uuid>` next to the database. Once every server using that
+database has stopped, you can delete it. Keep the recovery points:
+`<db>.v<version>.bak` and its `.1` and `.2` siblings.
+
+Closing stdin lets active tool calls finish and their replies be written before the
+server exits. There is no time limit on that wait. If a call hangs, send a termination
+signal such as `SIGTERM` (POSIX).
+
 ## v6.4.7 (schema v14, unchanged): identity checks and concurrent writes
 
 Restart the MCP server to pick up the new code. No database conversion is required.
@@ -350,6 +376,9 @@ but not in the recovery point, so restoring would lose it. This is not enforced 
 a lock — the deployment model is one server per project (`DB_FILE_PATH` per
 project's `.mcp.json`), and the rollout below preserves that. If you have arranged
 something else, stop the other process before upgrading.
+
+Since v6.4.8 a commit landing in that window is detected instead of silently missing
+from the recovery point. See the v6.4.8 section above.
 
 ### Recovery points
 

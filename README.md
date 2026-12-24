@@ -155,6 +155,13 @@ storeDocument(id, content, metadata)
 
 ## Changelog
 
+### v6.4.8 (2026-12-24)
+
+- **Changed:** Several MCP servers can start against the same database at once. A busy SQLite WAL switch is retried, and each pending migration is applied once.
+- **Changed:** Only the server that upgrades a populated database publishes a recovery point. All pending migrations run in one transaction and roll back together on failure. If the database changes while the backup is taken, the server takes a new backup up to twice before refusing the migration. See [updating](docs/UPDATING.md).
+- **Changed:** When stdin closes, the server finishes active tool calls and flushes queued output before exiting. An idle server exits immediately and cancels a pending wait for the model download lock.
+- The test suite now also runs on Windows. CI still runs on macOS. Database schema remains v14 and the 38 tool contracts are unchanged.
+
 ### v6.4.7 (2026-12-22)
 
 - **Changed:** Exact entity and relationship identities are checked before mutations. Conflicting names that map to the same ID now fail instead of targeting a different record. Imports that reference history or relationships must include the corresponding source identities. See [updating](docs/UPDATING.md).
