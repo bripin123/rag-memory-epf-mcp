@@ -30,7 +30,6 @@ import { getAllMCPTools, validateToolArgs, getSystemInfo } from './src/tools/too
 
 // Import migration system
 import { MigrationManager } from './src/migrations/migration-manager.js';
-import { backupBeforeMigration } from './src/backup/preflight.js';
 import { rebuildProjection, deleteStaleKgChunks, deleteKgRelationshipChunks, deleteKgChunkRows, refreshKgRelationshipConfidence } from './src/observations/projection.js';
 import { addRevision, correctRevision, transitionStatus, linkSources,
          nextProjectionOrder, type SourceInput } from './src/observations/lifecycle.js';
@@ -553,8 +552,9 @@ export class RAGKnowledgeGraphManager {
         // A third opener may see recovery of the newly created WAL.
         const code = (err as { code?: string })?.code;
         if (remaining <= 0 || (code !== 'SQLITE_BUSY' && code !== 'SQLITE_BUSY_RECOVERY')) throw err;
+        // Every scheduled wait buys one attempt, including the final partial
+        // interval. If that attempt is busy, its own error ends the loop.
         await delay(Math.min(50, remaining));
-        if (performance.now() >= deadline) throw err;
       }
     }
   }
@@ -1068,22 +1068,11 @@ export class RAGKnowledgeGraphManager {
       migrationManager.addMigration(migration);
     });
     
-    // Get pending migrations before running them
-    const pendingBefore = migrationManager.getPendingMigrations();
-
-    // spec §5.1: 대기 중 마이그레이션이 있으면 먼저 일관 스냅샷을 남긴다.
-    // 실패는 throw = fail-closed (백업 없이 스키마를 바꾸지 않는다).
-    // await: 백업은 Online Backup API 를 쓰므로 비동기다. 여기서 await 를 빠뜨리면
-    // 백업이 끝나기 전에 마이그레이션이 시작한다 = 백업 없이 스키마를 바꾸는 것이다.
-    await backupBeforeMigration(this.db, DB_FILE_PATH, pendingBefore.map(m => m.version),
-                                migrationManager.getCurrentVersion());
-
-    // Run pending migrations
+    // Backup publication and all outstanding steps share a writer reservation.
     const result = await migrationManager.runMigrations();
     
     console.error(`🔧 Database schema ready (version ${result.currentVersion}, ${result.applied} migrations applied)`);
     
-    // A peer may have applied part of the preflight list during backup.
     return result;
   }
 

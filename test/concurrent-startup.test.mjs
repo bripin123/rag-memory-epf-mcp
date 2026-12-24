@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import * as sqliteVec from 'sqlite-vec';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import Database from 'better-sqlite3';
@@ -16,10 +17,40 @@ const versions = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14];
 const file = fileURLToPath(import.meta.url);
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 
+const backups = path => readdirSync(dirname(path)).filter(f => f.startsWith(basename(path) + '.v') && f.includes('.bak')).sort();
+const walBytes = path => statSync(path + '-wal', { throwIfNoEntry: false })?.size ?? 0;
+function waitForFile(file) {
+  const end = Date.now() + 15000;
+  while (!existsSync(file)) {
+    assert(Date.now() < end, 'peer did not reach ' + basename(file));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+}
+
+function seed(path, version, populated) {
+  const db = new Database(path);
+  try {
+    sqliteVec.load(db);
+    db.pragma('journal_mode = WAL');
+    db.exec(`CREATE TABLE schema_migrations (
+      version INTEGER PRIMARY KEY, description TEXT NOT NULL, applied_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+    for (const step of migrations.filter(m => m.version <= version)) applyStep(db, step);
+    if (populated) db.prepare('INSERT INTO entities(id,name,observations) VALUES (?,?,?)')
+      .run('entity_alice', 'Alice', '["preserve"]');
+  } finally { db.close(); }
+}
+
+function applyStep(db, step) {
+  db.transaction(() => {
+    step.up(db);
+    db.prepare('INSERT INTO schema_migrations(version,description) VALUES (?,?)').run(step.version, step.description);
+  }).immediate();
+}
+
 async function engine(mode, count, slot) {
   const path = process.env.DB_FILE_PATH;
   if (mode === 'same-list') {
-    // Stop after reading the execution list, not the earlier backup preflight list.
+    // Synchronize the initial read before any process can reserve the writer.
     const run = MigrationManager.prototype.runMigrations;
     MigrationManager.prototype.runMigrations = function (...args) {
       const pending = this.getPendingMigrations.bind(this);
@@ -27,23 +58,44 @@ async function engine(mode, count, slot) {
         const list = pending();
         assert.deepEqual(list.map(m => m.version), versions);
         writeFileSync(path + '.ready-' + slot, 'ready');
-        const end = Date.now() + 15000;
-        for (let i = 0; i < count; i++) {
-          while (!existsSync(path + '.ready-' + i)) {
-            assert(Date.now() < end, 'peer did not read pending list');
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-          }
-        }
+        for (let i = 0; i < count; i++) waitForFile(path + '.ready-' + i);
         console.error('R2 shared list');
         return list;
       };
       return run.apply(this, args);
     };
   }
+  if (mode === 'late' && slot !== 0) {
+    // Peers arrive while the leader is executing step two.
+    waitForFile(path + '.step2');
+    writeFileSync(path + '.arrived-' + slot, '');
+  }
+  if (mode === 'upgrade') {
+    // All readers have decided to back up v12. Delay followers until the
+    // first migration batch commits, so their copies would actually be v14.
+    const backup = Database.prototype.backup;
+    Database.prototype.backup = function (...args) {
+      writeFileSync(path + '.copy-' + slot, '');
+      for (let i = 0; i < count; i++) waitForFile(path + '.copy-' + i);
+      if (slot !== 0) waitForFile(path + '.committed');
+      return backup.apply(this, args);
+    };
+    const run = MigrationManager.prototype.runMigrations;
+    MigrationManager.prototype.runMigrations = async function (...args) {
+      const result = await run.apply(this, args);
+      if (slot === 0) writeFileSync(path + '.committed', '');
+      return result;
+    };
+  }
   for (const step of migrations) {
     const up = step.up;
     step.up = db => {
       console.error('R2 applying ' + step.version);
+      if (mode === 'late' && slot === 0 && step.version === 2) {
+        writeFileSync(path + '.step2', '');
+        for (let i = 1; i < count; i++) waitForFile(path + '.arrived-' + i);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 800);
+      }
       // Widen the gap after a deferred reader checks v1 but before it writes.
       // Reserving the writer before that read must exclude all peers here.
       if (mode === 'same-list' && step.version === 1) {
@@ -63,7 +115,10 @@ async function engine(mode, count, slot) {
           first = false;
           // A real three-way boot returned this extended code while SQLite
           // prepared the pragma. Replay it once independent of scheduling.
-          if (mode === 'recovery') throw new Database.SqliteError('database is locked', 'SQLITE_BUSY_RECOVERY');
+          if (mode === 'recovery') {
+            console.error('R2 injected SQLITE_BUSY_RECOVERY');
+            throw new Database.SqliteError('database is locked', 'SQLITE_BUSY_RECOVERY');
+          }
           const lock = new Database(path);
           lock.exec('BEGIN EXCLUSIVE');
           setTimeout(() => { lock.exec('ROLLBACK'); lock.close(); }, 100);
@@ -104,11 +159,9 @@ function launch(path, mode, n, slot) {
 }
 
 async function boot(path, mode, n) {
-  if (mode === 'same-list') {
-    const db = new Database(path);
-    try { assert.equal(db.pragma('journal_mode = WAL', { simple: true }), 'wal'); }
-    finally { db.close(); }
-  }
+  // An empty version table keeps the first write inside step one. This
+  // also exposes a deferred transaction that reads before reserving a writer.
+  if (mode === 'same-list') seed(path, 0, false);
   const children = Array.from({ length: n }, (_, i) => launch(path, mode, n, i));
   const timer = setTimeout(() => children.forEach(s => { if (!s.closed) s.child.kill('SIGKILL'); }), 35000);
   try {
@@ -123,6 +176,7 @@ async function boot(path, mode, n) {
       assert.equal(new Set(tools.map(t => t.name)).size, 38);
       if (mode === 'same-list') assert.match(st.err, /R2 shared list/);
       if (mode === 'wal') assert.match(st.err, /R2 WAL SQLITE_BUSY/);
+      if (mode === 'recovery') assert.match(st.err, /R2 injected SQLITE_BUSY_RECOVERY/);
     }));
     for (const st of children) st.child.stdin.end();
     const exits = await Promise.all(children.map(s => s.done));
@@ -133,12 +187,33 @@ async function boot(path, mode, n) {
       console.log(mode, n, st.child.pid, results[i].status, exits[i], 'applied', JSON.stringify(ran));
       if (results[i].status === 'rejected' || exits[i].code !== 0) console.error(results[i].reason, st.err);
     }
+    assert(!readdirSync(dirname(path)).some(f => f.startsWith(basename(path) + '.bak.partial-')),
+      'private backup left behind');
+    const copies = backups(path);
+    const inside = mode !== 'upgrade' ? [] : copies.map(name => {
+      const bak = new Database(join(dirname(path), name), { readonly: true });
+      try {
+        return { name, version: bak.prepare('SELECT MAX(version) FROM schema_migrations').pluck().get(),
+          rows: bak.prepare('SELECT name, observations FROM entities').all() };
+      } finally { bak.close(); }
+    });
+    console.log(mode, 'copies', JSON.stringify(mode === 'upgrade' ? inside : copies), 'walBytes', walBytes(path));
     assert(results.every(r => r.status === 'fulfilled'), 'one or more original children failed');
     for (const exit of exits) assert.deepEqual(exit, { code: 0, signal: null });
-    assert.deepEqual(applied.sort((a, b) => a - b), mode === 'existing' ? [] : versions);
+    const initial = { existing: 14, upgrade: 12, resume: 6 }[mode] ?? 0;
+    assert.deepEqual(applied.sort((a, b) => a - b), versions.filter(v => v > initial));
+    if (mode === 'upgrade') {
+      assert.equal(readdirSync(dirname(path)).filter(f => f.startsWith(basename(path) + '.copy-')).length, n);
+      assert.deepEqual(inside, [{ name: basename(path) + '.v12.bak', version: 12,
+        rows: [{ name: 'Alice', observations: '["preserve"]' }] }]);
+    } else assert.deepEqual(copies, [], 'unexpected recovery files');
+    assert.equal(walBytes(path), 0, 'WAL not empty after shutdown');
     const db = new Database(path, { readonly: true });
     try {
       assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all(), versions);
+      if (mode === 'upgrade') {
+        assert.deepEqual(db.prepare('SELECT content FROM entity_observations').pluck().all(), ['preserve']);
+      }
       assert.equal(db.pragma('integrity_check', { simple: true }), 'ok');
       assert.deepEqual(db.pragma('foreign_key_check'), []);
     } finally { db.close(); }
@@ -149,11 +224,106 @@ async function boot(path, mode, n) {
   }
 }
 
-async function receipt() {
-  // A peer applies v13 after the preflight read. Reporting the first element
+// Even the version ledger must wait for a recovery point on a populated
+// unversioned database. Full slots are not permission to create a table.
+async function fullSlots(dir) {
+  const path = join(dir, 'unversioned');
+  const seed = new Database(path);
+  try { seed.exec('CREATE TABLE original(value); INSERT INTO original VALUES(42)'); }
+  finally { seed.close(); }
+  for (const suffix of ['', '.1', '.2']) writeFileSync(path + '.v0.bak' + suffix, 'existing');
+  process.env.DB_FILE_PATH = path;
+  process.env.RAG_MEMORY_NO_AUTOSTART = '1';
+  const { RAGKnowledgeGraphManager } = await import('../dist/index.js?full');
+  const manager = new RAGKnowledgeGraphManager();
+  try {
+    await assert.rejects(manager.initialize({ skipModel: true }), /all 3 recovery-point slots/);
+    assert.deepEqual(manager.db.prepare('SELECT name FROM sqlite_schema').pluck().all(), ['original']);
+    assert.equal(manager.db.prepare('SELECT value FROM original').pluck().get(), 42);
+    const status = await manager.getMigrationStatus();
+    assert.equal(status.currentVersion, 0);
+    assert.equal(status.pendingCount, versions.length);
+    assert.deepEqual(manager.db.prepare('SELECT name FROM sqlite_schema').pluck().all(), ['original']);
+    assert.equal(backups(path).length, 3);
+    for (const name of backups(path)) assert.equal(readFileSync(join(dir, name), 'utf8'), 'existing');
+  } finally { manager.cleanup(); }
+}
+
+// A successful copy is insufficient if the source changes before publication.
+// Refuse the migration rather than advance the schema with an obsolete backup.
+async function changedDuringCopy(dir) {
+  const path = join(dir, 'changed');
+  seed(path, 12, true);
+  process.env.DB_FILE_PATH = path;
+  process.env.RAG_MEMORY_NO_AUTOSTART = '1';
+  const { RAGKnowledgeGraphManager } = await import('../dist/index.js?changed');
+  const manager = new RAGKnowledgeGraphManager();
+  const backup = Database.prototype.backup;
+  let injected = false;
+  Database.prototype.backup = async function (...args) {
+    const result = await backup.apply(this, args);
+    const peer = new Database(path);
+    try {
+      peer.prepare('UPDATE entities SET observations = ?').run('["newer"]');
+      injected = true;
+    } finally { peer.close(); }
+    return result;
+  };
+  try {
+    await assert.rejects(manager.initialize({ skipModel: true }), /changed during backup/);
+    assert(injected);
+    assert.equal(manager.db.prepare('SELECT max(version) FROM schema_migrations').pluck().get(), 12);
+    assert.deepEqual(backups(path), []);
+  } finally {
+    Database.prototype.backup = backup;
+    manager.cleanup();
+  }
+}
+
+// Exercise the final wait deterministically. Leave 20ms in the budget, then
+// advance the monotonic clock as a timer wakes after the deadline. The fake
+// succeeds on a third call so a missing deadline fails instead of hanging CI.
+async function walPolicy(mode) {
+  process.env.RAG_MEMORY_NO_AUTOSTART = '1';
+  const { RAGKnowledgeGraphManager } = await import('../dist/index.js?wal-policy');
+  const manager = new RAGKnowledgeGraphManager();
+  const calls = [];
+  let now = 0;
+  const clock = Object.getOwnPropertyDescriptor(performance, 'now');
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+  const probe = { pragma(sql) {
+    if (!/^journal_mode\s*=\s*WAL$/i.test(sql)) return;
+    calls.push(now);
+    if (calls.length === 1) {
+      now = 4980;
+      setTimeout(() => { now = 5001; }, 0);
+      throw new Database.SqliteError('initial lock', mode === 'other' ? 'SQLITE_READONLY' : 'SQLITE_BUSY');
+    }
+    if (calls.length === 2 && mode === 'expiry') throw new Database.SqliteError('last lock', 'SQLITE_BUSY');
+    return 'wal';
+  } };
+  try {
+    const result = manager.enableWalAtStartup(probe);
+    if (mode === 'edge') await result;
+    if (mode === 'expiry') await assert.rejects(result, { code: 'SQLITE_BUSY', message: 'last lock' });
+    if (mode === 'other') await assert.rejects(result, { code: 'SQLITE_READONLY' });
+    assert.deepEqual(calls, mode === 'other' ? [0] : [0, 5001]);
+  } finally {
+    if (clock) Object.defineProperty(performance, 'now', clock);
+    else delete performance.now;
+    console.log(mode, 'attempts at', calls);
+  }
+}
+
+async function receipt(all = false) {
+  // A peer applies v13 after the initial read. Reporting the first element
   // of that old list would attribute v13 to this process instead of v14.
-  const { makeManager } = await import('./helpers/engine-test-db.mjs');
-  const { manager, cleanup } = await makeManager();
+  const dir = mkdtempSync(join(tmpdir(), 'ragmem-receipt-'));
+  process.env.DB_FILE_PATH = join(dir, 'test.db');
+  process.env.RAG_MEMORY_NO_AUTOSTART = '1';
+  const { RAGKnowledgeGraphManager } = await import('../dist/index.js?receipt=' + all);
+  const manager = new RAGKnowledgeGraphManager();
+  await manager.initialize({ skipModel: true });
   const pending = MigrationManager.prototype.getPendingMigrations;
   try {
     await manager.rollbackMigration(12);
@@ -163,18 +333,21 @@ async function receipt() {
       assert.deepEqual(before.map(m => m.version), [13, 14]);
       const peer = new Database(manager.db.name);
       try {
-        const step = migrations.find(m => m.version === 13);
-        peer.transaction(() => {
-          step.up(peer);
-          peer.prepare('INSERT INTO schema_migrations(version, description) VALUES (?, ?)').run(13, step.description);
-        }).immediate();
+        applyStep(peer, migrations.find(m => m.version === 13));
+        if (all) applyStep(peer, migrations.find(m => m.version === 14));
       } finally { peer.close(); }
       return before;
     };
     const result = await manager.runMigrations();
-    assert.equal(result.applied, 1);
-    assert.deepEqual(result.appliedMigrations.map(m => m.version), [14]);
-  } finally { MigrationManager.prototype.getPendingMigrations = pending; cleanup(); }
+    assert.equal(result.applied, all ? 0 : 1);
+    assert.deepEqual(result.appliedMigrations.map(m => m.version), all ? [] : [14]);
+    console.log('receipt', result, backups(manager.db.name));
+    assert.deepEqual(backups(manager.db.name), all ? [] : ['test.db.v13.bak']);
+  } finally {
+    MigrationManager.prototype.getPendingMigrations = pending;
+    manager.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 if (process.argv[2] === 'engine') {
@@ -188,12 +361,24 @@ if (process.argv[2] === 'engine') {
     race3: () => boot(join(dir, 'race3'), 'same-list', 3),
     wal: () => boot(join(dir, 'locked'), 'wal', 1),
     recovery: () => boot(join(dir, 'recovery'), 'recovery', 1),
+    edge: () => walPolicy('edge'),
+    expiry: () => walPolicy('expiry'),
+    other: () => walPolicy('other'),
+    full: () => fullSlots(dir),
+    changed: () => changedDuringCopy(dir),
     receipt,
+    completed: () => receipt(true),
+    late2: () => boot(join(dir, 'late2'), 'late', 2),
+    late5: () => boot(join(dir, 'late5'), 'late', 5),
+    resume: () => { const path = join(dir, 'v6'); seed(path, 6, false); return boot(path, 'resume', 2); },
+    upgrade2: () => { const path = join(dir, 'v12a'); seed(path, 12, true); return boot(path, 'upgrade', 2); },
+    upgrade4: () => { const path = join(dir, 'v12b'); seed(path, 12, true); return boot(path, 'upgrade', 4); },
     existing: async () => {
       const path = join(dir, 'old');
       await boot(path, 'seed', 1);
       const before = hash(path);
       await boot(path, 'existing', 3);
+      assert.equal(walBytes(path), 0, 'WAL not empty before file hash');
       assert.equal(hash(path), before);
     },
   };

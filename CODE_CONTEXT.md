@@ -337,24 +337,33 @@ not try to strip the `[YYYY-MM-DD]` prefix in SQL.
 assert on the message text. Reordering `SELECT RAISE(...)` statements changes which error a given
 bad row produces.
 
-**Concurrent first boot (T7 R2, 2026-12-24).** On macOS, starting two or three engines on
-one empty file exposed two independent races. The WAL switch raised `SQLITE_BUSY` or
-`SQLITE_BUSY_RECOVERY`. During startup, `enableWalAtStartup` disables SQLite's blocking
-busy wait for that pragma and yields between attempts. The 5 s retry budget applies to
-starting another attempt. It cannot bound OS I/O, scheduling delays or the rest of boot.
-`configureConnection` restores the normal 5 s busy timeout before migrations. Synchronous
+**Concurrent first boot (T7 R2, macOS 2026-12-24).** During startup,
+`enableWalAtStartup` disables SQLite's blocking busy wait for the WAL switch and
+yields on `SQLITE_BUSY` or `SQLITE_BUSY_RECOVERY`. The 5 s budget governs scheduling
+a wait. Every scheduled wait gets one attempt, even if the timer wakes just past
+the deadline. Return that attempt's error if still busy. Other errors propagate
+immediately. `configureConnection` restores the normal 5 s busy timeout. Synchronous
 reopens retain the keeper's existing backoff.
 
-Two processes can also read the same pending list. In `MigrationManager.runMigrations`,
-reserve the writer with BEGIN IMMEDIATE before checking each version inside its transaction.
-Skip a version already recorded by a peer. Report only steps committed by this process,
-since even the pre-backup list may be stale. Keep the backup preflight for populated
-databases. Concurrent upgrades of populated old databases remain outside this test.
+**One pre-migration recovery point per applied batch.** A preliminary list and a
+private Online Backup copy can both go stale. `withMigrationBackup` prepares the copy
+outside the transaction. Under BEGIN IMMEDIATE, `MigrationManager.runMigrations`
+rechecks the versions and only the process with outstanding work publishes a backup.
+An empty file must still be empty under the reservation. Check logical tables,
+including virtual tables, since empty FTS and vec0 tables have internal metadata.
+For populated files, reject a changed source while work remains. Check the schema
+version in the private and published copies when the version table exists. Publish
+before creating even the version table. Apply the batch and record its steps in
+the same transaction. A failed batch rolls back and leaves its published recovery
+point. Peers with no remaining steps discard their private copies.
 
-`test/concurrent-startup.test.mjs` checks each original child's MCP replies and exit,
-counts migration bodies as well as recorded versions, and forces the shared-list race.
-On the v14 fixture, each of the 13 migrations ran once across all children. Three
-concurrent opens of an already migrated file ran zero steps and preserved its SHA-256.
+`test/concurrent-startup.test.mjs` checks original child replies and exits, actual
+migration calls, backup versions and WAL size. On macOS, five staggered starts on a
+fresh DB ran 13 migrations once with zero backups. Four concurrent v12 upgrades
+preserved one v12 recovery point and the observation in v14. Three simultaneous
+opens of a migrated DB preserved its SHA-256 with an empty WAL. Keep the regression
+for an exhausted backup directory on an unversioned populated DB: even reading
+migration status must leave its schema untouched.
 
 **Host disconnect (T7 R3, macOS 2026-12-24).** The stdio transport reads data and
 errors. A download-lock poll can outlive stdin. After connecting, main sends EOF

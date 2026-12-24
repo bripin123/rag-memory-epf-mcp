@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { withMigrationBackup } from '../backup/preflight.js';
 
 export interface Migration {
   version: number;
@@ -13,7 +14,10 @@ export class MigrationManager {
 
   constructor(db: Database.Database) {
     this.db = db;
-    this.initializeMigrationTable();
+  }
+
+  private hasMigrationTable(): boolean {
+    return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations'").get();
   }
 
   private initializeMigrationTable(): void {
@@ -32,6 +36,7 @@ export class MigrationManager {
   }
 
   getCurrentVersion(): number {
+    if (!this.hasMigrationTable()) return 0;
     const result = this.db.prepare(`
       SELECT MAX(version) as version FROM schema_migrations
     `).get() as { version: number | null };
@@ -56,38 +61,34 @@ export class MigrationManager {
     }
 
     console.error(`🔄 Running ${pendingMigrations.length} pending migrations...`);
+    return withMigrationBackup(this.db, this.db.name, publish => {
+      // A peer can finish while this process prepares its private snapshot.
+      // Recheck under BEGIN IMMEDIATE before consuming a recovery slot.
+      const recorded = this.hasMigrationTable()
+        ? this.db.prepare('SELECT 1 FROM schema_migrations WHERE version = ?') : null;
+      const remaining = pendingMigrations.filter(migration => !recorded?.get(migration.version));
+      if (remaining.length) {
+        publish(this.getCurrentVersion());
+        if (!recorded) this.initializeMigrationTable();
+      }
 
-    for (const migration of pendingMigrations) {
-      try {
-        // Another process may have committed this version since we read the
-        // list. Reserve the writer before checking to avoid a snapshot upgrade.
-        const applied = this.db.transaction(() => {
-          if (this.db.prepare('SELECT 1 FROM schema_migrations WHERE version = ?').get(migration.version)) {
-            return false;
-          }
+      for (const migration of remaining) {
+        try {
           console.error(`  ├─ Applying migration ${migration.version}: ${migration.description}`);
           migration.up(this.db);
           this.db.prepare(`
             INSERT INTO schema_migrations (version, description)
             VALUES (?, ?)
           `).run(migration.version, migration.description);
-          return true;
-        }).immediate();
-
-        if (!applied) continue;
-        appliedMigrations.push({ version: migration.version, description: migration.description });
-        console.error(`  ├─ ✅ Migration ${migration.version} applied successfully`);
-      } catch (error) {
-        console.error(`  ├─ ❌ Migration ${migration.version} failed:`, error);
-        throw new Error(`Migration ${migration.version} failed: ${error}`);
+          appliedMigrations.push({ version: migration.version, description: migration.description });
+        } catch (error) {
+          console.error(`  ├─ ❌ Migration ${migration.version} failed:`, error);
+          throw new Error(`Migration ${migration.version} failed: ${error}`);
+        }
       }
-    }
 
-    const appliedCount = appliedMigrations.length;
-    const newVersion = this.getCurrentVersion();
-    console.error(`✅ Migrations completed: ${appliedCount} applied, current version: ${newVersion}`);
-    
-    return { applied: appliedCount, currentVersion: newVersion, appliedMigrations };
+      return { applied: appliedMigrations.length, currentVersion: this.getCurrentVersion(), appliedMigrations };
+    });
   }
 
   rollback(targetVersion: number): void {
@@ -133,7 +134,7 @@ export class MigrationManager {
   }
 
   listMigrations(): Array<{ version: number; description: string; applied: boolean; applied_at?: string }> {
-    const appliedMigrations = this.db.prepare(`
+    const appliedMigrations = !this.hasMigrationTable() ? [] : this.db.prepare(`
       SELECT version, description, applied_at FROM schema_migrations ORDER BY version
     `).all() as Array<{ version: number; description: string; applied_at: string }>;
 

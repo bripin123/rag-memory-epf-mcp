@@ -1,5 +1,5 @@
 import { existsSync, statSync, openSync, readSync, closeSync, copyFileSync, unlinkSync, constants } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 
 // 이 파일이 지켜야 하는 것은 두 줄이다:
@@ -31,46 +31,60 @@ const MAX_RECOVERY_POINTS = 3;
 // 실패는 전부 throw = fail-closed. 백업 없이 스키마를 바꾸지 않는다:
 // 이 프로젝트군은 non-git 환경(Google Drive 폴더)에 배포되어 git 롤백이 없다.
 //
-// **단일 writer 전제**: 백업과 마이그레이션 사이에 다른 프로세스가 커밋하면 그 커밋은
-// 마이그레이션에는 들어가고 복구점에는 없다. 이 엔진은 프로젝트당 서버 하나로 배포되며
-// (프로젝트별 `.mcp.json`), 마이그레이션은 `server.connect()` 전에 끝난다. 같은 DB 를
-// 두 프로세스가 동시에 여는 것은 지원 대상이 아니다 — 상세 = docs/UPDATING.md.
-export async function backupBeforeMigration(
-  db: Database.Database,
-  dbPath: string,
-  pendingVersions: number[],
-  currentVersion: number
-): Promise<{ path: string; sha256: string } | null> {
-  if (pendingVersions.length === 0) return null;          // 대기 없으면 no-op
-  if (!dbPath || dbPath === ':memory:') return null;      // 메모리 DB 는 대상 아님
+type RecoveryPoint = { path: string; sha256: string };
+type Publish = (version: number) => RecoveryPoint | null;
 
-  // 백업 대상 판정 = "잃을 데이터가 있는가". 테이블 목록을 하드코딩하면 그 목록 밖의
-  // 데이터가 안 보인다 — `embedding_profiles` 에만 행이 있는 version-0 DB 가 그렇게
-  // 무백업으로 통과했다(advisor beta r6 P0-3). 그래서 사용자 테이블 전체를 본다.
-  if (currentVersion <= 0 && !hasAnyUserRows(db)) return null;
-
-  const base = `${dbPath}.v${currentVersion}.bak`;
-  // 임시 파일에 먼저 만든다 = 이 프로세스가 독점 소유한다. 검증까지 통과한 뒤에야
-  // 슬롯에 게시하므로, 슬롯에는 절대 반쯤 만들어진 파일이 놓이지 않는다.
-  const tmp = `${base}.partial-${process.pid}`;
-  if (existsSync(tmp)) unlinkSync(tmp);
-  await db.backup(tmp);
-
+// Online backup is asynchronous. Never hold a transaction on the shared MCP
+// connection across an await. Only the writer that still has work may publish
+// its private copy, and it must commit the whole batch before yielding.
+export async function withMigrationBackup<T>(
+  db: Database.Database, dbPath: string, run: (publish: Publish) => T
+): Promise<T> {
+  const onDisk = !!dbPath && dbPath !== ':memory:';
+  // data_version sees other connections. total_changes and schema_version
+  // also catch intervening writes on this connection while backup yields.
+  const revision = () => db.prepare(`
+    SELECT data_version, schema_version, total_changes() AS changes
+    FROM pragma_data_version, pragma_schema_version
+  `).get() as { data_version: number; schema_version: number; changes: number };
+  const before = revision();
+  const tmp = onDisk && hasAnyUserRows(db) ? `${dbPath}.bak.partial-${process.pid}-${randomUUID()}` : null;
   try {
-    verifyRecoveryPoint(tmp);
-    const target = publishNoClobber(tmp, base);
-    const sha256 = streamSha256(target);
-    console.error(`  ├─ 🛟 backup ${target} (sha256 ${sha256.slice(0, 12)}…)`);
-    return { path: target, sha256 };
-  } catch (e) {
-    try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* 정리 실패는 원인을 가리지 않는다 */ }
-    throw e;
+    if (tmp) await db.backup(tmp);
+    return db.transaction(() => run(version => {
+      if (!onDisk) return null;
+      if (!tmp) {
+        // A peer may have populated the file after the optimistic empty check.
+        if (hasAnyUserRows(db)) throw new Error('migration refused: database changed during backup');
+        return null;
+      }
+      const current = revision();
+      if (before.data_version !== current.data_version || before.schema_version !== current.schema_version ||
+          before.changes !== current.changes) {
+        throw new Error('migration refused: database changed during backup');
+      }
+      verifyRecoveryPoint(tmp, version);
+      const target = publishNoClobber(tmp, `${dbPath}.v${version}.bak`, version);
+      const sha256 = streamSha256(target);
+      console.error(`  ├─ 🛟 backup ${target} (sha256 ${sha256.slice(0, 12)}…)`);
+      return { path: target, sha256 };
+    })).immediate();
+  } finally {
+    if (tmp && existsSync(tmp)) unlinkSync(tmp);
   }
+}
+
+// Standalone preflight for callers that only need the recovery point.
+export async function backupBeforeMigration(
+  db: Database.Database, dbPath: string, pendingVersions: number[], currentVersion: number
+): Promise<RecoveryPoint | null> {
+  if (pendingVersions.length === 0) return null;
+  return withMigrationBackup(db, dbPath, publish => publish(currentVersion));
 }
 
 // 이 파일이 실제로 복구점인가. `quick_check` 는 페이지 구조만 본다 — external-content
 // FTS5 의 rowid 불일치는 통과시킨다. FTS5 자신의 `integrity-check` 가 그 대조를 한다.
-function verifyRecoveryPoint(path: string): void {
+function verifyRecoveryPoint(path: string, expectedVersion: number): void {
   // 우리가 독점 소유한 임시 파일이므로 쓰기 모드로 연다(integrity-check 는 명령 삽입이다).
   const v = new Database(path);
   try {
@@ -78,6 +92,11 @@ function verifyRecoveryPoint(path: string): void {
     if (ok !== 'ok') throw new Error(`migration backup failed quick_check: ${ok}`);
     const n = v.prepare(`SELECT COUNT(*) c FROM sqlite_master`).get() as { c: number };
     if (!n || n.c === 0) throw new Error('migration backup has empty schema');
+
+    if (v.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations'").get()) {
+      const version = v.prepare('SELECT COALESCE(MAX(version), 0) FROM schema_migrations').pluck().get();
+      if (version !== expectedVersion) throw new Error('migration backup has a different schema version');
+    }
 
     const fts = (v.prepare(
       `SELECT name FROM sqlite_schema WHERE type='table' AND sql LIKE '%USING fts5%'`)
@@ -124,7 +143,7 @@ function verifyRecoveryPoint(path: string): void {
 // 쓴다. 중간에 죽으면 잘린 파일이 슬롯을 차지하고, `pickRecoverySlot` 은 기존 파일을 **의도적으로**
 // 검증하지 않으므로(아래 주석) 그 파일은 영영 복구점 행세를 한다. 그래서 **목적지 기준으로
 // 다시 검증**하고, 실패하면 슬롯을 비운다. tmp 는 이미 검증했지만 그 뒤에 바이트가 다시 쓰였다.
-function publishNoClobber(tmp: string, base: string): string {
+function publishNoClobber(tmp: string, base: string, version: number): string {
   for (let attempt = 0; attempt < MAX_RECOVERY_POINTS; attempt++) {
     const slot = pickRecoverySlot(base);
     try {
@@ -134,7 +153,7 @@ function publishNoClobber(tmp: string, base: string): string {
       throw e;
     }
     try {
-      verifyRecoveryPoint(slot);
+      verifyRecoveryPoint(slot, version);
     } catch (e) {
       // 잘린/손상된 사본이 슬롯을 점유한 채 복구점 행세를 하지 못하게 한다.
       try { unlinkSync(slot); } catch { /* 정리 실패는 원인을 가리지 않는다 */ }
@@ -174,14 +193,12 @@ function slotsFullError(base: string): Error {
 // 사용자 테이블 중 하나라도 행이 있으면 잃을 데이터가 있다.
 // 목록은 스키마에서 얻는다(하드코딩하면 새 테이블이 조용히 검사 밖에 남는다).
 // `schema_migrations` 는 순수 메타데이터라 제외한다 — 그것만 있는 DB 는 빈 DB 다.
-// 가상 테이블은 자기 shadow 테이블을 통해 이미 세어진다.
+// Empty vec0 and FTS tables already have internal metadata rows. Check the
+// logical tables themselves. An unreadable table still requires a backup.
 function hasAnyUserRows(db: Database.Database): boolean {
-  const tables = db.prepare(
-    `SELECT name, sql FROM sqlite_schema WHERE type='table'
-       AND name <> 'schema_migrations'
-     ORDER BY name`).all() as Array<{ name: string; sql: string | null }>;
+  const tables = db.pragma('main.table_list') as Array<{ name: string; type: string }>;
   for (const t of tables) {
-    if (/CREATE VIRTUAL TABLE/i.test(t.sql ?? '')) continue;
+    if (t.type === 'view' || t.type === 'shadow' || t.name === 'sqlite_schema' || t.name === 'schema_migrations') continue;
     const qt = `"${t.name.replace(/"/g, '""')}"`;
     try {
       const n = db.prepare(`SELECT EXISTS(SELECT 1 FROM ${qt}) e`).get() as { e: number };
