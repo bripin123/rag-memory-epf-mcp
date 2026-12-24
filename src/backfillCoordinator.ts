@@ -16,6 +16,7 @@
 // first is never downgraded (6R note 3).
 
 import type Database from 'better-sqlite3';
+import { settleUntil } from './shutdown.js';
 import { searchableVectorSql, VecSlotError, deleteVector } from './vecSlots.js';
 
 
@@ -658,17 +659,9 @@ export class BackfillCoordinator {
     if (this.sweepTimer) { clearInterval(this.sweepTimer); this.sweepTimer = null; }
     const deadline = Date.now() + deadlineMs;
     if (this.reconPromise) {
-      await Promise.race([
-        this.reconPromise.catch(() => { /* settled */ }),
-        new Promise(r => setTimeout(r, Math.max(0, deadline - Date.now()))),
-      ]);
+      await settleUntil(this.reconPromise.catch(() => { /* failed pass settled */ }), deadline);
     }
-    if (this.scanPromise) {
-      await Promise.race([
-        this.scanPromise,
-        new Promise(r => setTimeout(r, Math.max(0, deadline - Date.now()))),
-      ]);
-    }
+    if (this.scanPromise) await settleUntil(this.scanPromise, deadline);
     while (this.scanning && Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 20));
     }

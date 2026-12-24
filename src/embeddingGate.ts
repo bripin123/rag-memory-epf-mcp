@@ -7,6 +7,8 @@
 // and executes inside one boundary, rejecting with typed errors when the model
 // is unavailable so each tool can honor its own not-ready contract.
 
+import { settleUntil } from './shutdown.js';
+
 export type ModelState = 'disabled' | 'idle' | 'loading' | 'downloading' | 'ready' | 'failed';
 export type EmbedPriority = 'interactive' | 'bulk' | 'backfill';
 export type EmbedFn = (text: string, dims: number, isQuery: boolean) => Promise<Float32Array>;
@@ -347,11 +349,7 @@ export class EmbeddingGate {
     for (const j of this.queue.splice(0)) j.reject(new Error('gate shutdown'));
     const deadline = Date.now() + deadlineMs;
     if (this.startPromise) {
-      const remaining = () => Math.max(0, deadline - Date.now());
-      await Promise.race([
-        this.startPromise.catch(() => { /* settled by failure is settled */ }),
-        new Promise(r => setTimeout(r, remaining())),
-      ]);
+      await settleUntil(this.startPromise.catch(() => { /* failed load settled */ }), deadline);
     }
     while (this.running && Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 20));

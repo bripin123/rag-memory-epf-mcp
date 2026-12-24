@@ -356,10 +356,26 @@ counts migration bodies as well as recorded versions, and forces the shared-list
 On the v14 fixture, each of the 13 migrations ran once across all children. Three
 concurrent opens of an already migrated file ran zero steps and preserved its SHA-256.
 
+**Host disconnect (T7 R3, macOS 2026-12-24).** The stdio transport reads data and
+errors. A download-lock poll can outlive stdin. After connecting, main sends EOF
+(including an already ended stream) and signals through the same idempotent shutdown.
+The WAL checkpoint and write notification run before the first await. Gate shutdown
+aborts the lock wait. Keep the settle timer referenced while work is pending and
+clear it in `finally` (`src/shutdown.ts`). Otherwise even a completed reconciliation
+can keep a disconnected engine alive for another five seconds.
+
+`test/bounded-exit.test.mjs` holds a real download lock. On macOS both SIGTERM and
+stdin EOF reached shutdown once and exited naturally with code 0. The unresponsive
+loader fixture still requires bounded exit after cleanup. Windows uses stdin EOF
+for graceful exit. `test/wal-sidecar-guard.test.mjs` uses throwing assertions on
+all platforms because its simulated fatal reopen resets the process exit code.
+The Windows graph parity fixture allows only a paired vector and final-score delta
+up to `3 * 2 ** -24` and still compares the full serialized result after alignment.
+
 **The WAL is empty whenever the engine is idle, and the engine keeps it that way itself.**
 `checkpointWal()` runs `wal_checkpoint(TRUNCATE)` when the `-wal` file has bytes in it; it is called
 from a 1 s unref'd tick (`startWalKeeper`), ~200 ms after every tool call (`noteActivity`),
-synchronously at the top of the signal handler, and in `cleanup()` before `close()`. Signals
+synchronously at the top of the shutdown handler, and in `cleanup()` before `close()`. Signals
 handled: `SIGINT` `SIGTERM` `SIGHUP` `SIGBREAK`.
 
 > Do not replace this with "SQLite checkpoints on close". It does so only for the *last*

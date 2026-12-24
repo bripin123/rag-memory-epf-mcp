@@ -5951,6 +5951,11 @@ async function main() {
     ragKgManager.onFatal = shutdown; // a database that cannot be reopened ends the server (wal-sidecar-guard)
     ragKgManager.startWalKeeper();
     process.on('exit', () => { try { ragKgManager.cleanup(); } catch { /* idempotent */ } });
+    // StdioServerTransport listens for data and errors. EOF alone would leave
+    // the model download lock poller alive, especially on a Windows host exit.
+    // Input may already have ended while server.connect() was settling.
+    if (process.stdin.readableEnded) shutdown();
+    else process.stdin.once('end', shutdown);
     console.error('🛡️ shutdown handlers registered'); // deterministic handler-ready marker (5R test residual)
   } catch (error) {
     console.error("Failed to initialize server:", error);
