@@ -337,6 +337,25 @@ not try to strip the `[YYYY-MM-DD]` prefix in SQL.
 assert on the message text. Reordering `SELECT RAISE(...)` statements changes which error a given
 bad row produces.
 
+**Concurrent first boot (T7 R2, 2026-12-24).** On macOS, starting two or three engines on
+one empty file exposed two independent races. The WAL switch raised `SQLITE_BUSY` or
+`SQLITE_BUSY_RECOVERY`. During startup, `enableWalAtStartup` disables SQLite's blocking
+busy wait for that pragma and yields between attempts. The 5 s retry budget applies to
+starting another attempt. It cannot bound OS I/O, scheduling delays or the rest of boot.
+`configureConnection` restores the normal 5 s busy timeout before migrations. Synchronous
+reopens retain the keeper's existing backoff.
+
+Two processes can also read the same pending list. In `MigrationManager.runMigrations`,
+reserve the writer with BEGIN IMMEDIATE before checking each version inside its transaction.
+Skip a version already recorded by a peer. Report only steps committed by this process,
+since even the pre-backup list may be stale. Keep the backup preflight for populated
+databases. Concurrent upgrades of populated old databases remain outside this test.
+
+`test/concurrent-startup.test.mjs` checks each original child's MCP replies and exit,
+counts migration bodies as well as recorded versions, and forces the shared-list race.
+On the v14 fixture, each of the 13 migrations ran once across all children. Three
+concurrent opens of an already migrated file ran zero steps and preserved its SHA-256.
+
 **The WAL is empty whenever the engine is idle, and the engine keeps it that way itself.**
 `checkpointWal()` runs `wal_checkpoint(TRUNCATE)` when the `-wal` file has bytes in it; it is called
 from a 1 s unref'd tick (`startWalKeeper`), ~200 ms after every tool call (`noteActivity`),
@@ -368,7 +387,7 @@ restart. `lsof <path>` cannot see this — it matches the inode now at the path.
 fail-open) after `initialize()` and after every reopen, and records the `-wal` inode. The attribute
 lives on the inode and SQLite deletes both files when the last connection closes, so it cannot be
 set once. The keeper tick calls `walTick()` first: `-wal` inode changed or missing → `reopenDb()`
-(same configuration via `openConnection()`, migrations not rerun). An `SQLITE_IOERR*` from a
+(same settings via `openConnection()` and `configureConnection()`, migrations not rerun). An `SQLITE_IOERR*` from a
 checkpoint or a tool call also reopens; `runWithIoRecovery` retries a tool once only when it is in
 `IDEMPOTENT_TOOLS`, and not after 3 reopens in 10 s (an I/O error still reopens; the inode watch
 pauses 60 s instead). Calls hit by one swap share one reopen. A reopen that fails leaves `dbDown`

@@ -13,6 +13,7 @@ import fsSync from 'fs';
 import { execFileSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pipeline, env } from '@huggingface/transformers';
 
 // Import graphology for graph analytics
@@ -482,7 +483,9 @@ export class RAGKnowledgeGraphManager {
   async initialize(opts: { skipModel?: boolean; gate?: EmbeddingGate; __testForceFkOff?: boolean } = {}) {
     console.error('🚀 Initializing RAG Knowledge Graph MCP Server...');
 
-    this.openConnection(opts.__testForceFkOff === true);
+    const db = this.openConnection();
+    await this.enableWalAtStartup(db);
+    this.configureConnection(db, opts.__testForceFkOff === true);
     this.encoding = get_encoding("cl100k_base");
 
     await this.runMigrations();
@@ -528,22 +531,44 @@ export class RAGKnowledgeGraphManager {
     console.error(`📊 System Info: ${systemInfo.toolCounts.total} tools available (${systemInfo.toolCounts.knowledgeGraph} knowledge graph, ${systemInfo.toolCounts.rag} RAG, ${systemInfo.toolCounts.graphQuery} query)`);
   }
 
-  // Opens the connection and applies everything the engine attaches to it. Shared by
-  // initialize() and reopenDb() so a reopened connection is configured exactly like the first.
-  private openConnection(forceFkOff = false) {
+  private openConnection(): Database.Database {
     this.db = new Database(DB_FILE_PATH);
     sqliteVec.load(this.db);
     registerVecSlotFunctions(this.db);   // vec_slot_valid() for the D1c searchability predicate
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('synchronous = NORMAL');
-    this.db.pragma('busy_timeout = 5000');
-    this.db.pragma('cache_size = -32000');
-    this.db.pragma('temp_store = MEMORY');
+    return this.db;
+  }
+
+  // Concurrent first opens can race to switch the journal mode. SQLite may
+  // reject the upgrade immediately. Give only this pragma a retry budget,
+  // without a blocking busy wait on each attempt or replaying any writes.
+  private async enableWalAtStartup(db: Database.Database): Promise<void> {
+    db.pragma('busy_timeout = 0');
+    const deadline = performance.now() + 5000;
+    for (;;) {
+      try {
+        db.pragma('journal_mode = WAL');
+        return;
+      } catch (err) {
+        const remaining = deadline - performance.now();
+        // A third opener may see recovery of the newly created WAL.
+        const code = (err as { code?: string })?.code;
+        if (remaining <= 0 || (code !== 'SQLITE_BUSY' && code !== 'SQLITE_BUSY_RECOVERY')) throw err;
+        await delay(Math.min(50, remaining));
+        if (performance.now() >= deadline) throw err;
+      }
+    }
+  }
+
+  private configureConnection(db: Database.Database, forceFkOff = false) {
+    db.pragma('busy_timeout = 5000');
+    db.pragma('synchronous = NORMAL');
+    db.pragma('cache_size = -32000');
+    db.pragma('temp_store = MEMORY');
     // Opt-in mmap (see MMAP_SIZE above). Read the applied value back so the banner reports
     // what SQLite did, not what we asked for (a compile-time cap can lower it silently).
-    this.db.pragma(`mmap_size = ${MMAP_SIZE}`);
-    this.mmapApplied = Number(this.db.pragma('mmap_size', { simple: true }));
-    this.db.pragma('foreign_keys = ON');
+    db.pragma(`mmap_size = ${MMAP_SIZE}`);
+    this.mmapApplied = Number(db.pragma('mmap_size', { simple: true }));
+    db.pragma('foreign_keys = ON');
     // spec §5.2: 관찰 lifecycle 의 무결성은 전부 FK CASCADE 를 전제한다 — root 를 지우면
     // revision 이, revision 을 지우면 source 가 따라가야 history 가 고아로 남지 않는다.
     // FK 가 꺼진 채 돌면 그 계약이 조용히 무효가 되고, 그게 최악이다. 스키마를 건드리기
@@ -555,9 +580,9 @@ export class RAGKnowledgeGraphManager {
     // "부팅을 막는 스위치"가 상시 존재하게 되고, 오설정 한 줄로 서버가 안 뜬다
     // (advisor beta 자기의심 2 = "더 나쁘다"). 테스트는 manager 를 직접 만들므로
     // 인자 주입으로 충분하다.
-    if (forceFkOff) this.db.pragma('foreign_keys = OFF');
+    if (forceFkOff) db.pragma('foreign_keys = OFF');
     {
-      const fk = this.db.pragma('foreign_keys', { simple: true });
+      const fk = db.pragma('foreign_keys', { simple: true });
       if (Number(fk) !== 1) {
         throw new Error(
           `foreign_keys is ${fk}, expected 1. The observation lifecycle relies on FK CASCADE ` +
@@ -1058,14 +1083,8 @@ export class RAGKnowledgeGraphManager {
     
     console.error(`🔧 Database schema ready (version ${result.currentVersion}, ${result.applied} migrations applied)`);
     
-    return {
-      applied: result.applied,
-      currentVersion: result.currentVersion,
-      appliedMigrations: pendingBefore.slice(0, result.applied).map(m => ({
-        version: m.version,
-        description: m.description
-      }))
-    };
+    // A peer may have applied part of the preflight list during backup.
+    return result;
   }
 
   // Fold the WAL into the main file and empty it. Returns true when the WAL holds no
@@ -1209,7 +1228,10 @@ export class RAGKnowledgeGraphManager {
 
   private openAfterClose(reason: string): boolean {
     try {
-      this.openConnection();
+      // Reopens are synchronous and already have their own backoff below.
+      const db = this.openConnection();
+      db.pragma('journal_mode = WAL');
+      this.configureConnection(db);
       this.guardSidecars();
     } catch (e) {
       try { this.db?.close(); } catch { /* half-open */ }

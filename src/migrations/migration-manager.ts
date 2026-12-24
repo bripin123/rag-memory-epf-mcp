@@ -46,46 +46,48 @@ export class MigrationManager {
       .sort((a, b) => a.version - b.version);
   }
 
-  async runMigrations(): Promise<{ applied: number; currentVersion: number }> {
+  async runMigrations() {
     const pendingMigrations = this.getPendingMigrations();
+    const appliedMigrations: Array<{ version: number; description: string }> = [];
     
     if (pendingMigrations.length === 0) {
       console.error('📊 Database schema is up to date');
-      return { applied: 0, currentVersion: this.getCurrentVersion() };
+      return { applied: 0, currentVersion: this.getCurrentVersion(), appliedMigrations };
     }
 
     console.error(`🔄 Running ${pendingMigrations.length} pending migrations...`);
 
-    let appliedCount = 0;
-    
     for (const migration of pendingMigrations) {
       try {
-        console.error(`  ├─ Applying migration ${migration.version}: ${migration.description}`);
-        
-        // Run migration in a transaction
-        this.db.transaction(() => {
+        // Another process may have committed this version since we read the
+        // list. Reserve the writer before checking to avoid a snapshot upgrade.
+        const applied = this.db.transaction(() => {
+          if (this.db.prepare('SELECT 1 FROM schema_migrations WHERE version = ?').get(migration.version)) {
+            return false;
+          }
+          console.error(`  ├─ Applying migration ${migration.version}: ${migration.description}`);
           migration.up(this.db);
-          
-          // Record the migration
           this.db.prepare(`
             INSERT INTO schema_migrations (version, description)
             VALUES (?, ?)
           `).run(migration.version, migration.description);
-        })();
-        
-        appliedCount++;
+          return true;
+        }).immediate();
+
+        if (!applied) continue;
+        appliedMigrations.push({ version: migration.version, description: migration.description });
         console.error(`  ├─ ✅ Migration ${migration.version} applied successfully`);
-        
       } catch (error) {
         console.error(`  ├─ ❌ Migration ${migration.version} failed:`, error);
         throw new Error(`Migration ${migration.version} failed: ${error}`);
       }
     }
 
+    const appliedCount = appliedMigrations.length;
     const newVersion = this.getCurrentVersion();
     console.error(`✅ Migrations completed: ${appliedCount} applied, current version: ${newVersion}`);
     
-    return { applied: appliedCount, currentVersion: newVersion };
+    return { applied: appliedCount, currentVersion: newVersion, appliedMigrations };
   }
 
   rollback(targetVersion: number): void {
