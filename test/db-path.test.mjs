@@ -27,6 +27,9 @@ function bootBanner(cwd, env) {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     // never leak DB_FILE_PATH from the outer environment into the "unset" scenario
+    child.stdout.resume();
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/call',
+      params:{name:'getKnowledgeGraphStats', arguments:{}}})+'\n');
     let stderr = '';
     const timer = setTimeout(() => { child.kill('SIGKILL'); rej(new Error('no banner within 20s\nstderr: ' + stderr.slice(-800))); }, 20000);
     child.stderr.on('data', (d) => {

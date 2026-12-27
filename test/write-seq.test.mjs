@@ -95,6 +95,7 @@ let st = null;
 try {
   st = startEngine(dbPath);
   await handshake(st);
+  await call(st, 2, "getKnowledgeGraphStats", {});
   await sleep(QUIET_MS);                       // startup writes (schema, meta) settle into their own line(s)
   const s0 = st.lastSeq();
   assert.ok(s0 > 0, `startup writes (schema · server_meta) were never announced: ${JSON.stringify(st.seqs())}`);

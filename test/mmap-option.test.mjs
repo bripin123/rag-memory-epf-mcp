@@ -23,6 +23,9 @@ function bootMmap(env) {
       env: { ...process.env, RAG_MEMORY_NO_AUTOSTART: undefined, RAG_MEMORY_MODEL_CACHE_DIR: process.platform === 'win32' ? join(entry, 'no-cache') : '/dev/null/rag-mmap-nope', DB_FILE_PATH: join(dir, 't.db'), RAG_MEMORY_MMAP_SIZE: undefined, ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    child.stdout.resume();
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/call',
+      params:{name:'getKnowledgeGraphStats', arguments:{}}})+'\n');
     let stderr = '';
     const done = (fn) => { child.kill('SIGTERM'); child.once('exit', () => { rmSync(dir, { recursive: true, force: true }); fn(); }); };
     const timer = setTimeout(() => { child.kill('SIGKILL'); rej(new Error('no banner within 20s\nstderr: ' + stderr.slice(-800))); }, 20000);

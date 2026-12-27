@@ -455,6 +455,7 @@ function applyExcludePatterns(text: string, pattern?: string | string[]): string
 }
 
 // Enhanced RAG-enabled Knowledge Graph Manager
+type InitOptions = { skipModel?: boolean; gate?: EmbeddingGate; __testForceFkOff?: boolean };
 export class RAGKnowledgeGraphManager {
   private db: Database.Database | null = null;
   private readonly openAbort = new AbortController();
@@ -475,29 +476,13 @@ export class RAGKnowledgeGraphManager {
   private readonly EMBEDDING_CACHE_MAX = 500;
   private dictionaryCache: { nativeToEn: Record<string, string>; enToNative: Record<string, string> } | null = null;
 
-  // v3.6 (spec §3): initialize = DB + migrations + profile only. The embedding
-  // model is NEVER awaited here — main() connects the MCP server first and the
-  // gate loads in the background (lazy) or is awaited explicitly (eager).
-  // __testForceFkOff: 음성 대조군 전용. FK 게이트가 실제로 부팅을 막는지 시험한다.
-  // 이름에 __test 를 박아 둔 이유는 이것이 프로덕션 설정 표면이 아니라는 것을
-  // 호출부에서 읽히게 하기 위해서다.
-  async initialize(opts: { skipModel?: boolean; gate?: EmbeddingGate; __testForceFkOff?: boolean } = {}) {
-    console.error('🚀 Initializing RAG Knowledge Graph MCP Server...');
+  private opening: Promise<void> | null = null;
+  private activeRequests = 0;
 
-    await checkDbOpen(DB_FILE_PATH, process.env.RAG_MEMORY_DB_OPEN_CHECK, this.openAbort.signal);
-    const db = this.openConnection();
-    await this.enableWalAtStartup(db);
-    this.configureConnection(db, opts.__testForceFkOff === true);
+  // The stdio handshake needs the registry and model lifecycle only.
+  prepareRuntime(opts: InitOptions = {}) {
+    if (this.gate) return;
     this.encoding = get_encoding("cl100k_base");
-
-    await this.runMigrations();
-    this.currentProfileId = this.ensureCurrentProfile();
-    // v14 (spec §7.2): 런타임이 기본 chunker 의 SSOT — 마이그레이션의 리터럴은 동결된
-    // 역사이고, 기본값이 진화하면(c2 등) 이 upsert 가 부팅마다 현재값을 기록한다.
-    this.setMetaIfChanged(db, 'current_default_chunker', effectiveSignature(DEFAULT_MAX_TOKENS));
-    // The writes above created the sidecars; mark them before a sync client can take them.
-    this.guardSidecars();
-
     this.embeddingsMode = opts.skipModel
       ? 'off'
       : ((process.env.RAG_MEMORY_EMBEDDINGS as 'lazy' | 'eager' | 'off') || 'lazy');
@@ -511,8 +496,36 @@ export class RAGKnowledgeGraphManager {
       isModelCached: () => this.modelFilesOnDisk(),
     });
 
+  }
+
+  // Direct users still get a configured manager. Tests can inspect failed migrations.
+  async initialize(opts: InitOptions = {}) {
+    this.prepareRuntime(opts);
+    await this.openSession(opts.__testForceFkOff === true);
+  }
+
+  private async openSession(forceFkOff = false) {
+    await checkDbOpen(DB_FILE_PATH, process.env.RAG_MEMORY_DB_OPEN_CHECK, this.openAbort.signal);
+    if (this.shuttingDown) throw new Error("Server shutting down");
+    const db = this.openConnection();
+    await this.enableWalAtStartup(db);
+    this.configureConnection(db, forceFkOff);
+
+
+    await this.runMigrations();
+    this.currentProfileId = this.ensureCurrentProfile();
+    // v14 (spec §7.2): 런타임이 기본 chunker 의 SSOT — 마이그레이션의 리터럴은 동결된
+    // 역사이고, 기본값이 진화하면(c2 등) 이 upsert 가 부팅마다 현재값을 기록한다.
+    this.setMetaIfChanged(db, 'current_default_chunker', effectiveSignature(DEFAULT_MAX_TOKENS));
+    // The writes above created the sidecars; mark them before a sync client can take them.
+    this.guardSidecars();
+
+    this.coordinator = this.createCoordinator();
+  }
+
+  private createCoordinator(): BackfillCoordinator {
     // Late-bound deps (closures): tests swap manager.gate / flip the guard.
-    this.coordinator = new BackfillCoordinator({
+    return new BackfillCoordinator({
       db: () => this.db,
       gateIsDisabled: () => this.gate.isDisabled,
       gateCanServe: () => this.gate.canServe,
@@ -526,9 +539,41 @@ export class RAGKnowledgeGraphManager {
       reembedChunk: async (rowid) => this.reembedChunkByRowid(rowid),
     });
 
-    console.error('✅ RAG-enabled knowledge graph initialized (embedding model deferred)');
-    const systemInfo = getSystemInfo();
-    console.error(`📊 System Info: ${systemInfo.toolCounts.total} tools available (${systemInfo.toolCounts.knowledgeGraph} knowledge graph, ${systemInfo.toolCounts.rag} RAG, ${systemInfo.toolCounts.graphQuery} query)`);
+  }
+
+  private async prepareSession() {
+    try {
+      await this.openSession();
+      if (this.shuttingDown) throw new Error('Server shutting down');
+      printBanner({
+        model: EMBEDDING_MODEL, revision: MODEL_REVISION, dtype: MODEL_DTYPE,
+        cachePath: resolveModelCacheDir(process.env, process.platform, os.homedir()),
+        dbPath: DB_FILE_PATH,
+        mmap: this.mmapApplied,
+      });
+      await this.startReconciliation();
+    } catch (error) {
+      this.noteWrites();
+      this.db?.close();
+      this.db = null;
+      throw error;
+    }
+  }
+
+  private ensureDbOpen(): Promise<void> {
+    return this.opening ??= this.prepareSession().finally(() => { this.opening = null; });
+  }
+
+  async dispatch<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    this.activeRequests++;
+    try {
+      if (this.opening || !this.db) await this.ensureDbOpen();
+      if (this.shuttingDown) throw new Error('Server shutting down');
+      return await this.runWithIoRecovery(name, fn);
+    } finally {
+      this.activeRequests--;
+      if (this.db && !this.shuttingDown) this.noteActivity();
+    }
   }
 
   private openConnection(): Database.Database {
@@ -1048,6 +1093,7 @@ export class RAGKnowledgeGraphManager {
   // session construction at exit — risks an ugly abort message, never data
   // loss. Hanging forever is the alternative and is worse.
   async shutdownAll(): Promise<void> {
+    this.openAbort.abort();
     this.shuttingDown = true;
     console.error('\n🧹 Cleaning up...');
     try { await this.coordinator?.shutdown(5000); } catch { /* settle best-effort */ }
@@ -1132,7 +1178,7 @@ export class RAGKnowledgeGraphManager {
   reopenCount = 0;
   private reopenTimes: number[] = [];
   private inFlight = 0;                       // tool calls running (reopen waits for them)
-  get hasActiveTools(): boolean { return this.inFlight > 0; }
+  get hasActiveTools(): boolean { return this.activeRequests > 0 || this.inFlight > 0; }
   private pendingReopen: string | null = null;
   private walMismatchTicks = 0;              // a swap must be seen on 2 consecutive ticks
   private walWatchPausedUntil = 0;           // storm brake for the inode watch
@@ -1295,6 +1341,7 @@ export class RAGKnowledgeGraphManager {
   startWalKeeper(tickMs = 1000) {
     if (this.walTimer) return;
     this.walTimer = setInterval(() => {
+      if (this.opening) return;
       try { this.walTick(); } catch (e) { console.error(`⚠️ wal tick: ${(e as Error).message}`); }
       try { this.maybeRebuildVectors(); } catch (e) { console.error(`⚠️ vec0 rebuild check: ${(e as Error).message}`); }
       this.checkpointWal();
@@ -5723,10 +5770,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
   try {
     // Validate arguments using our structured schema
     const validatedArgs = validateToolArgs(name, args);
-    ragKgManager.noteActivity(); // fold the WAL shortly after this call, whatever it wrote
-    
     // An SQLITE_IOERR* reopens the connection; idempotent tools are retried once (wal-sidecar-guard).
-    return await ragKgManager.runWithIoRecovery(name, async () => {
+    return await ragKgManager.dispatch(name, async () => {
     switch (name) {
       // Original MCP tools
       case "createEntities":
@@ -5887,35 +5932,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
 async function main() {
   try {
     assertNodeVersion();
-    await ragKgManager.initialize();
-    printBanner({
-      model: EMBEDDING_MODEL, revision: MODEL_REVISION, dtype: MODEL_DTYPE,
-      cachePath: resolveModelCacheDir(process.env, process.platform, os.homedir()),
-      dbPath: DB_FILE_PATH,
-      mmap: ragKgManager.mmapApplied,
-    });
-
+    ragKgManager.prepareRuntime();
     if (ragKgManager.embeddingsMode === 'eager') {
-      // eager = wait for BOTH the first model load attempt and reconciliation to
-      // settle (success or failure) before connecting — v3.5-equivalent boot
-      // extended to legacy DBs (spec §9). Failures fall back to background retry.
-      await Promise.allSettled([ragKgManager.gate.start(), ragKgManager.startReconciliation()]);
+      await Promise.allSettled([ragKgManager.gate.start()]);
     }
 
     const transport = new StdioServerTransport();
     await server.connect(transport);
     console.error("🚀 Enhanced RAG Knowledge Graph MCP Server running on stdio");
 
-    if (ragKgManager.embeddingsMode === 'lazy') {
-      // The model stays out of memory until something needs it (IN-46); only missing files are
-      // fetched now. Reconciliation needs no model. Failures surface via state, never rejections.
-      ragKgManager.gate.prefetchIfMissing();
-      void ragKgManager.startReconciliation().catch(() => {});
-    } else if (ragKgManager.embeddingsMode === 'off') {
-      // off mode still CLASSIFIES reconciliation state (deferred vs n/a) so
-      // stats honor the mode matrix — no sanitation, no inference (beta B7).
-      void ragKgManager.startReconciliation().catch(() => {});
-    }
+    if (ragKgManager.embeddingsMode === 'lazy') ragKgManager.gate.prefetchIfMissing();
 
     // Graceful shutdown (spec §3 order, beta-2R-amended) — transport close
     // FIRST so stdin stops holding the event loop, then settle coordinator and

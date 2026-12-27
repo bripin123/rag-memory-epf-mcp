@@ -108,7 +108,7 @@ function fileState(dbPath, label) {
 const dir = mkdtempSync(join(tmpdir(), 'rag-bootidem-'));
 const dbPath = join(dir, 't.db');
 try {
-  await session(dbPath, 'first boot');
+  await session(dbPath, 'first boot', [['getKnowledgeGraphStats', {}]]);
   const peer = new Database(dbPath);
   peer.prepare('SELECT count(*) FROM sqlite_schema').get();
   assert.equal(probeExclusive(dbPath), 'busy');

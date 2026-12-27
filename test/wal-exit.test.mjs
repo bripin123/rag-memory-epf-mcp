@@ -166,7 +166,10 @@ for (const p of paths) {
 if (!only || only === 'not-last') {
   const dir = mkdtempSync(join(tmpdir(), 'rag-walexit-notlast-'));
   const dbPath = join(dir, 't.db');
+  process.env.RAG_MEMORY_DB_IDLE_MS = '0';
   const b = startEngine(dbPath); await handshake(b);
+  b.send({ jsonrpc:'2.0', id:2, method:'tools/call', params:{name:'getKnowledgeGraphStats', arguments:{}} });
+  await b.waitFor(() => b.responses.some(r=>r.id===2 && r.result && !r.result.isError),15000,'second open');
   const a = startEngine(dbPath); await handshake(a);
   await writeEntity(a, 'E-notlast', 10);
   if (isWin) { await sleep(IDLE_CHECKPOINT_BOUND_MS); a.child.kill('SIGKILL'); }

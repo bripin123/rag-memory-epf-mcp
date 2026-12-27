@@ -177,6 +177,9 @@ async function boot(path, mode, n) {
       const { tools } = await st.response(2);
       assert.equal(tools.length, 38);
       assert.equal(new Set(tools.map(t => t.name)).size, 38);
+      st.send({ id: 3, method: 'tools/call', params: { name: 'getKnowledgeGraphStats', arguments: {} } });
+      const response = await st.response(3);
+      assert.ok(response && !response.isError, JSON.stringify(response));
       if (mode === 'same-list') assert.match(st.err, /R2 shared list/);
       if (mode === 'wal') assert.match(st.err, /R2 WAL SQLITE_BUSY/);
       if (mode === 'recovery') assert.match(st.err, /R2 injected SQLITE_BUSY_RECOVERY/);
