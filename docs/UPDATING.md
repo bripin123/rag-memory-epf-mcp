@@ -117,6 +117,23 @@ the next start becomes a clean download owner.
 once active tool calls have finished and queued output has been written. An idle
 server exits immediately.
 
+## v6.4.10 (schema v14, unchanged): Korean word forms in document search, optional search scope
+
+Restart the MCP server to pick up the new code. A v14 database needs no conversion and no
+re-indexing. Only the way a query is turned into a full-text expression changed.
+
+What you may notice:
+
+- Korean queries return different document chunks than 6.4.9. On one 13,722-chunk Korean and
+  English database, the expected chunk was in the top 10 for 64 of 75 questions, up from 51.
+  14 questions entered the top 10 and 1 left it. Of the questions found by both versions,
+  11 rank higher and 4 rank lower. If you keep fixed test questions, compare them.
+- A noun that ends in a syllable that is also a particle can match extra chunks. `재정의` also
+  finds chunks that start a word with `재정`. There is no dictionary behind this rule.
+- `hybridSearch` has a new optional `scope`. Documents whose front matter lacks a requested
+  field are left out and counted in `scope.missing_documents`. It narrows retrieval and is not
+  an access control.
+
 ## v6.4.9 (schema v14, unchanged): open on first use, close when idle
 
 Restart the MCP server to pick up the new code. A v14 database needs no conversion.

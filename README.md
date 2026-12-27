@@ -195,6 +195,13 @@ external check. Older engines ignore these options.
 
 ## Changelog
 
+### v6.4.10 (2026-12-28)
+
+- **Changed:** Korean words in a query now also match other forms of the same word in document text. `전파하는` finds chunks that contain `전파`, and decomposed (NFD) Hangul or words wrapped in punctuation are normalized first. Known endings are removed without a dictionary, so a noun whose last syllable looks like a particle can match a few extra chunks. Queries without Hangul and entity name search behave as before.
+- **Added:** `hybridSearch` accepts an optional `scope` (`documentIds`, `documentIdPrefix`, `types`, `createdSince`, `createdUntil`). It filters candidates before ranking and reads `type` and `created` from the Markdown front matter, falling back to stored metadata only when a key is absent. Omitting `scope` searches everything, as before.
+- **Fixed:** The first statistics call and background checks on a large database no longer rescan every vector slot for each row, which held the database open for several seconds.
+- Database schema remains v14. The tool count stays at 38, and `scope` is the only new input. See [updating](docs/UPDATING.md).
+
 ### v6.4.9 (2026-12-27)
 
 - **Changed:** The server opens the database on the first valid tool call instead of at startup. Connecting, pinging and listing tools no longer touch the file, and a preparation failure now reaches the caller as a tool error.
