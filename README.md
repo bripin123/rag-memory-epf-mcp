@@ -146,7 +146,7 @@ storeDocument(id, content, metadata)
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DB_FILE_PATH` | `rag-memory.db` (server dir) | Path to project-local SQLite database. A **relative** path resolves against the server's working directory (since 6.3.0; before that it resolved against the package install directory, which under `npx` is the npm cache) |
-| `RAG_MEMORY_DB_IDLE_MS` | `5000` | After the last tool finishes, close only SQLite when background work, transactions and WAL frames have drained. `0` keeps an opened handle attached. This setting is independent of model unloading. |
+| `RAG_MEMORY_DB_IDLE_MS` | `500` | After the last tool finishes, close only SQLite when background work, transactions and WAL frames have drained. `0` keeps an opened handle attached. This setting is independent of model unloading. |
 | `RAG_MEMORY_DB_OPEN_CHECK` | unset | Optional trusted local command as a JSON array of strings, starting with an absolute executable path. The engine appends the absolute database path as one argument before every open, without a shell. See below. |
 | `RAG_MEMORY_MMAP_SIZE` | `0` | SQLite `mmap_size` in bytes. **Off by default since 6.3.0** — with mmap on, one writer + two readers on a Google Drive folder (Windows) produced `database disk image is malformed` reads; set e.g. `268435456` to restore the previous behaviour. The applied value is printed in the boot banner (`| mmap <n>`) |
 | `EMBEDDING_MODEL` | `Xenova/bge-m3` | HuggingFace model ID for embeddings |
@@ -160,7 +160,9 @@ storeDocument(id, content, metadata)
 Connecting, probing the protocol, pinging and listing tools leave SQLite closed.
 The first valid tool call prepares the schema, profile and vector state. A preparation
 failure now reaches the caller as a tool error. Concurrent callers share that attempt.
-After an idle close, the same session can use the database again without reloading
+After 500 ms of inactivity by default, a busy close is deferred and checked
+again at the shorter of the configured interval and 500 ms. The 200 ms
+checkpoint and model idle timer are independent. After an idle close, the same session can use the database again without reloading
 the model. A missing database on reopen is an error. A change in device, inode,
 size or modification time triggers full preparation. On Windows or when the
 inode is zero, only size and modification time are used. A nonempty WAL

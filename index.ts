@@ -454,12 +454,13 @@ function applyExcludePatterns(text: string, pattern?: string | string[]): string
   return out;
 }
 
+const DEFAULT_DB_IDLE_MS = 500;
 export function parseDbIdleMs(raw?: string): number {
   if (raw !== undefined) {
     if (/^\d+$/.test(raw.trim()) && Number(raw) <= 2147483647) return Number(raw);
-    console.error('Invalid RAG_MEMORY_DB_IDLE_MS; using 5000 ms');
+    console.error(`Invalid RAG_MEMORY_DB_IDLE_MS; using ${DEFAULT_DB_IDLE_MS} ms`);
   }
-  return 5000;
+  return DEFAULT_DB_IDLE_MS;
 }
 
 // DriveFS may report zero or a different file index on each Windows open.
@@ -791,7 +792,8 @@ export class RAGKnowledgeGraphManager {
       if (tc <= this.tcBase) return;
       // With no stable inode the proxy must bind the sequence to the *folded*
       // size/mtime. A pending hint can only delay a check, never publish a file.
-      if (!this.openIdentity && !this.shuttingDown &&
+      // The first shutdown checkpoint may still be busy. cleanup() checks again.
+      if (!this.openIdentity &&
           fsSync.statSync(DB_FILE_PATH + '-wal', {throwIfNoEntry:false})?.size) {
         if (!this.pendingSignal) fsSync.writeSync(2, '[rag-memory] write-pending\n');
         this.pendingSignal = true;
@@ -1430,7 +1432,7 @@ export class RAGKnowledgeGraphManager {
       try { if (this.tryIdleClose()) return; }
       catch (e) { console.error('⚠️ DB idle close deferred', e); }
       // Never abandon a busy WAL. A peer may hold a read snapshot for several ticks.
-      if (!this.activeRequests) this.armDbIdle(1000);
+      if (!this.activeRequests) this.armDbIdle(Math.min(this.dbIdleMs, DEFAULT_DB_IDLE_MS));
     }, ms);
     this.idleTimer.unref();
   }
@@ -1439,7 +1441,7 @@ export class RAGKnowledgeGraphManager {
     const db = this.db;
     if (!db || this.shuttingDown || this.opening || this.recovering || this.pendingReopen ||
         this.hasActiveTools || db.inTransaction || this.coordinator?.hasPendingWork) return false;
-    // A five-second close otherwise starves the sixty-second maintenance window.
+    // A short idle timeout otherwise starves the sixty-second maintenance window.
     this.maybeRebuildVectors(Date.now(), true);
     if (this.coordinator?.hasPendingWork) return false;
     this.noteWrites();

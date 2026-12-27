@@ -16,9 +16,9 @@ const c=client(path,{RAG_MEMORY_DB_IDLE_MS:undefined});
 try {
   await c.init();
   value(await c.call());
-  await sleep(4100);
+  await sleep(120);
   assert.equal(probeExclusive(path),'busy');
-  await sleep(1300);
+  await sleep(580);
   assert.equal(probeExclusive(path),'free','default idle timeout');
   assert.equal(wal(),0);
   value(await c.call());
@@ -27,7 +27,7 @@ try {
   try {
     await disabled.init();
     value(await disabled.call());
-    await sleep(5300);
+    await sleep(850);
     assert.equal(probeExclusive(path),'busy');
   } finally { await disabled.end(); }
 } finally { if(c.child.exitCode===null)c.child.kill(); }
@@ -36,7 +36,7 @@ process.env.RAG_MEMORY_DB_IDLE_MS='90';
 process.env.DB_FILE_PATH=path;
 process.env.RAG_MEMORY_NO_AUTOSTART='1';
 const {RAGKnowledgeGraphManager:M,parseDbIdleMs}=await import('../dist/index.js');
-for(const raw of ['-1','NaN','1.5','2147483648',''])assert.equal(parseDbIdleMs(raw),5000);
+for(const raw of ['-1','NaN','1.5','2147483648',''])assert.equal(parseDbIdleMs(raw),500);
 const m=new M();
 const counts=[0,0,0,0,0];
 for(const [i,k] of ['configureConnection','runMigrations','ensureCurrentProfile','startReconciliation','createCoordinator'].entries()){

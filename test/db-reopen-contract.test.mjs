@@ -137,3 +137,74 @@ test('weak-identity-retry-and-fold', async t=>{
   assert.equal(tries,2);
   assert(announced>0,'first write lost on close before scheduled checkpoint');
 });
+
+test('weak inode announces only after shutdown folds WAL', async t=>{
+  const {path,m,stats}=await fixture(t);
+  const stat=fs.statSync;
+  fs.statSync=(file,opts)=>{
+    const st=stat(file,opts);
+    if(st && file===path && opts?.bigint) st.ino=0n;
+    return st;
+  };
+  t.after(()=>{fs.statSync=stat});
+  await stats();
+  assert(m.checkpointWal());
+  m.noteWrites();
+  const base=m.writeSeq;
+  const reader=new Database(path,{readonly:true});
+  try {
+    reader.exec('BEGIN; SELECT count(*) FROM entities');
+    await m.dispatch('createEntities',()=>m.createEntities([{name:'Fold',entityType:'TEST',observations:[]}]));
+    m.shuttingDown=true;
+    assert.equal(m.checkpointWal(),false);
+    m.noteWrites();
+    const early=m.writeSeq;
+    reader.exec('COMMIT');
+    m.cleanup();
+    assert.equal(early,base,'sequence bound to pre-checkpoint size/mtime');
+    assert.equal(m.writeSeq,base+1);
+    assert.equal(reader.prepare('SELECT count(*) FROM entities').pluck().get(),1);
+    assert.equal(fs.statSync(path+'-wal').size,0);
+  } finally {reader.close()}
+});
+
+test('deferred close uses the configured interval',async t=>{
+  const {m,stats}=await fixture(t);
+  await stats();
+  m.db.exec('BEGIN');
+  await delay(95);
+  assert(m.db.inTransaction);
+  m.db.exec('ROLLBACK');
+  await delay(220);
+  assert.equal(!!m.db,false,'close still deferred after four idle intervals');
+});
+
+test('default idle drains a scheduled backfill before releasing SQLite',async t=>{
+  const {EmbeddingGate}=await import('../dist/src/embeddingGate.js');
+  delete process.env.RAG_MEMORY_DB_IDLE_MS;
+  const {m,path,stats}=await fixture(t);
+  process.env.RAG_MEMORY_DB_IDLE_MS='50';
+  await stats();
+  await m.dispatch('createEntities',()=>m.createEntities([{name:'Queued',entityType:'TEST',observations:['pending']}]));
+  let resume;
+  const work=new Promise(resolve=>{resume=resolve});
+  m.gate=new EmbeddingGate({mode:'lazy',loadModel:async()=>async()=>{
+    await work;
+    const vec=new Float32Array(1024); vec[0]=1;
+    return vec;
+  },onReady:()=>m.coordinator.kick()});
+  m.embeddingsMode='lazy';
+  await m.gate.start();
+  m.coordinator.requestRepair();
+  try {
+    assert(m.coordinator.hasPendingWork);
+    await delay(650);
+    assert(m.db && m.coordinator.busy,'inference must keep the current handle');
+    assert.equal(fs.statSync(path+'-wal').size,0,'200ms checkpoint did not run');
+  } finally {resume()}
+  await delay(640);
+  assert.equal(!!m.db,false,'idle after scan');
+  assert(m.lastSlotCheckAt>0 && !m.coordinator.repairRequested);
+  const r=await stats();
+  assert.equal(r.server.coverage.entity.verified,1);
+});

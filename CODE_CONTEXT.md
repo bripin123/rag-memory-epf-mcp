@@ -439,8 +439,10 @@ Explicit calls can retry an unavailable file immediately without advancing the c
 The stdio server calls `prepareRuntime()` instead. Only validated tool calls
 enter `dispatch()`. Count waiters before awaiting a shared open, including for
 EOF drain. `checkDbOpen` runs before each actual open, using a separate process
-for external file checks. A normal idle close waits for maintenance, a successful
-checkpoint and an empty WAL. Suspend scheduling while closed. Reuse the
+for external file checks. The default idle timer is 500 ms after tool completion. If blocked, retry
+after min(configured idle, 500 ms). A normal idle close waits for maintenance, a successful
+checkpoint and an empty WAL. Even during shutdown, with unstable inodes
+keep a pending write pending until the final checkpoint folds it. Suspend scheduling while closed. Reuse the
 coordinator and its coverage only on a matching device, inode, size and mtime
 in nanoseconds and an empty WAL before and after opening. Windows and inode-zero
 volumes compare only size and mtime. On change, rerun migrations, profile selection and reconciliation
