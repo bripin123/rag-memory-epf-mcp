@@ -182,6 +182,14 @@ external check. Older engines ignore these options.
 
 ## Changelog
 
+### v6.4.9 (2026-12-27)
+
+- **Changed:** The server opens the database on the first valid tool call instead of at startup. Connecting, pinging and listing tools no longer touch the file, and a preparation failure now reaches the caller as a tool error.
+- **Changed:** After 500 ms without a tool call the server closes SQLite once background work and the WAL have drained, and reopens it on the next call. The process, the session and the loaded model stay. A sync client can then replace the file between calls. Each reopen adds a short delay. Set `RAG_MEMORY_DB_IDLE_MS=0` to keep the handle open as before.
+- **Added:** `RAG_MEMORY_DB_OPEN_CHECK` runs a trusted local command before every open and refuses the open when it fails.
+- **Fixed:** Opening an initialized database no longer rewrites unchanged metadata. A database file that disappears while closed is reported instead of being created empty. A reopen after an I/O error waits for running calls to finish. See [updating](docs/UPDATING.md).
+- Database schema remains v14 and the 38 tool contracts are unchanged.
+
 ### v6.4.8 (2026-12-24)
 
 - **Changed:** Several MCP servers can start against the same database at once. A busy SQLite WAL switch is retried, and each pending migration is applied once.

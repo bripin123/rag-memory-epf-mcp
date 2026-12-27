@@ -1,6 +1,6 @@
 {
  "name": "rag-memory-epf-mcp",
- "version": "6.4.8",
+ "version": "6.4.9",
  "engines": {
   "node": ">=24"
  },

@@ -117,6 +117,26 @@ the next start becomes a clean download owner.
 once active tool calls have finished and queued output has been written. An idle
 server exits immediately.
 
+## v6.4.9 (schema v14, unchanged): open on first use, close when idle
+
+Restart the MCP server to pick up the new code. A v14 database needs no conversion.
+
+The server no longer holds the database while idle. It opens the file on the first
+valid tool call and closes it 500 ms after the last one, once background work has
+finished and the WAL is empty. This lets a sync client such as Google Drive replace the
+file between calls. In our tests on macOS, a file held open when a new version
+arrived stopped syncing and stayed stopped after the handle was released.
+
+What you may notice:
+
+- Startup no longer reports a database problem. The first tool call does.
+- The first call after a pause takes a little longer because the file is reopened.
+- A long tool call, indexing run or backfill still holds the file while it runs. Do not
+  use the same database on two machines at once, and let the sync finish before switching.
+
+`RAG_MEMORY_DB_IDLE_MS` changes the interval in milliseconds, and `0` keeps the handle open
+as in earlier versions. `RAG_MEMORY_DB_OPEN_CHECK` is optional. See the README before using it.
+
 ## v6.4.8 (schema v14, unchanged): concurrent startup, migration backup, exit on stdin EOF
 
 Restart the MCP server to pick up the new code. A v14 database needs no conversion.
