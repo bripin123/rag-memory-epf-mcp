@@ -150,13 +150,24 @@ export function registerVecSlotFunctions(db: Database.Database): void {
 
 // SQL fragment: "a searchable vector exists in <table> for rowid <expr>". LEFT JOIN keeps a _rowids row
 // whose chunk is gone, so vec_slot_valid sees NULL and raises instead of the row silently vanishing.
-export function searchableVectorSql(table: VecTable, rowidExpr: string): string {
+export function searchableVectorSql(table: VecTable, rowidExpr: string, mode: 'lookup' | 'scan' = 'lookup'): string {
   assertTable(table);
-  // A slot shared by two rowids is owned by neither (r4 M1): not searchable for either.
+  // A shared slot is owned by neither rowid. For full scans, compute shared
+  // rowids once per statement: vec0 has no index on (chunk_id, chunk_offset).
+  // Count all owners, including orphans. Never cache across writes or awaits.
+  const soleOwner = mode === 'scan'
+    ? `vr.rowid NOT IN (
+         SELECT rowid FROM (
+           SELECT rowid, COUNT(*) OVER (PARTITION BY chunk_id, chunk_offset) AS owners
+           FROM ${table}_rowids
+         ) WHERE owners > 1)`
+    : `NOT EXISTS (SELECT 1 FROM ${table}_rowids vs WHERE vs.chunk_id = vr.chunk_id
+                    AND vs.chunk_offset = vr.chunk_offset AND vs.rowid <> vr.rowid)`;
+  // Validate even a shared position before deciding whether to exclude it.
   return `EXISTS (SELECT 1 FROM ${table}_rowids vr LEFT JOIN ${table}_chunks vc ON vc.chunk_id = vr.chunk_id
-                  WHERE vr.rowid = ${rowidExpr} AND vec_slot_valid(vc.validity, vr.chunk_offset, vc.size) = 1
-                    AND NOT EXISTS (SELECT 1 FROM ${table}_rowids vs WHERE vs.chunk_id = vr.chunk_id
-                                     AND vs.chunk_offset = vr.chunk_offset AND vs.rowid <> vr.rowid))`;
+                  WHERE vr.rowid = ${rowidExpr}
+                    AND CASE WHEN vec_slot_valid(vc.validity, vr.chunk_offset, vc.size) = 1
+                             THEN ${soleOwner} ELSE 0 END)`;
 }
 
 export interface SlotSummary {

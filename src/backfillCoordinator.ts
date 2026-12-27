@@ -552,7 +552,7 @@ export class BackfillCoordinator {
       try {
         chunkRows = db.prepare(
           `SELECT m.rowid, m.text, m.input_hash, m.profile_id, m.provenance_state,
-                  ${searchableVectorSql('chunks', 'm.rowid')} AS has_vec,
+                  ${searchableVectorSql('chunks', 'm.rowid', 'scan')} AS has_vec,
                   EXISTS(SELECT 1 FROM chunks_rowids r WHERE r.rowid = m.rowid) AS has_row
            FROM chunk_metadata m WHERE m.text IS NOT NULL`
         ).all() as ChunkScanRow[];
@@ -584,7 +584,7 @@ export class BackfillCoordinator {
       try {
         entityRows = db.prepare(
           `SELECT e.id, m.input_hash, m.profile_id, m.provenance_state, m.rowid AS meta_rowid,
-                  CASE WHEN m.rowid IS NOT NULL AND ${searchableVectorSql('entity_embeddings', 'm.rowid')} THEN 1 ELSE 0 END AS has_vec,
+                  CASE WHEN m.rowid IS NOT NULL AND ${searchableVectorSql('entity_embeddings', 'm.rowid', 'scan')} THEN 1 ELSE 0 END AS has_vec,
                   CASE WHEN m.rowid IS NOT NULL AND EXISTS(SELECT 1 FROM entity_embeddings_rowids r WHERE r.rowid = m.rowid) THEN 1 ELSE 0 END AS has_row
            FROM entities e LEFT JOIN entity_embedding_metadata m ON m.entity_id = e.id`
         ).all() as EntityScanRow[];
@@ -639,13 +639,13 @@ export class BackfillCoordinator {
     };
     const chunkQ = byState(
       `SELECT m.provenance_state s, COUNT(*) c FROM chunk_metadata m
-       WHERE ${searchableVectorSql('chunks', 'm.rowid')} GROUP BY m.provenance_state`);
+       WHERE ${searchableVectorSql('chunks', 'm.rowid', 'scan')} GROUP BY m.provenance_state`);
     const chunkBy = chunkQ.rows;
     const entTotal = (db.prepare(`SELECT COUNT(*) c FROM entities`).get() as { c: number }).c;
     // Vector-join (beta B3): metadata without an actual vector is missing, not embedded.
     const entQ = byState(
       `SELECT m.provenance_state s, COUNT(*) c FROM entity_embedding_metadata m
-       WHERE ${searchableVectorSql('entity_embeddings', 'm.rowid')} GROUP BY m.provenance_state`);
+       WHERE ${searchableVectorSql('entity_embeddings', 'm.rowid', 'scan')} GROUP BY m.provenance_state`);
     const entBy = entQ.rows;
     const orphanQ = (t: 'chunks' | 'entity_embeddings', meta: string): number | undefined => {
       try { return (db.prepare(`SELECT COUNT(*) c FROM ${t}_rowids m WHERE m.rowid NOT IN (SELECT rowid FROM ${meta}) AND ${searchableVectorSql(t, 'm.rowid')}`).get() as { c: number }).c; }
