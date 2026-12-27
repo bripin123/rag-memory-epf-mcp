@@ -79,15 +79,15 @@ try {
     console.log('  SKIPPED (not macOS): attribute assertions');
   }
   assert(manager.reopenCount === 0, 'no reopen before any swap');
-  assert(manager.walTick() === false && manager.reopenCount === 0, 'tick with unchanged sidecars does not reopen');
+  assert(await manager.walTick() === false && manager.reopenCount === 0, 'tick with unchanged sidecars does not reopen');
 
   // 2) Swap the -wal: needs two consecutive ticks (a flicker is not a swap), then reopens.
   await manager.createEntities([{ name: 'before-swap', entityType: 'TEST', observations: ['a'] }]);
   const oldIno = statSync(wal, { bigint: true }).ino;
   swap(wal);
   assert(statSync(wal, { bigint: true }).ino !== oldIno, 'path now holds a different inode');
-  assert(manager.walTick() === false && manager.reopenCount === 0, 'first mismatching tick waits');
-  assert(manager.walTick() === true && manager.reopenCount === 1, 'second mismatching tick reopens');
+  assert(await manager.walTick() === false && manager.reopenCount === 0, 'first mismatching tick waits');
+  assert(await manager.walTick() === true && manager.reopenCount === 1, 'second mismatching tick reopens');
   if (isMac) assert(readAttr(wal) === '1', 'the new -wal is marked after the reopen');
 
   // 3) The next write works and reaches the main file; the pre-swap write was salvaged.
@@ -106,15 +106,15 @@ try {
   // 4) A -shm swap is detected too.
   resetStorm(manager);
   swap(shm);
-  manager.walTick();
-  assert(manager.walTick() === true && manager.reopenCount === 2, 'a -shm swap reopens');
+  await manager.walTick();
+  assert(await manager.walTick() === true && manager.reopenCount === 2, 'a -shm swap reopens');
 
   // 5) A reopen waits for a running tool call, then happens at its end.
   resetStorm(manager);
   swap(wal);
   let during = null;
   await manager.runWithIoRecovery('readGraph', async () => {
-    manager.walTick(); manager.walTick();
+    await manager.walTick(); await manager.walTick();
     during = manager.reopenCount;
   });
   assert(during === 2 && manager.reopenCount === 3, `reopen deferred during a call, done after it (during=${during}, after=${manager.reopenCount})`);
@@ -156,24 +156,21 @@ try {
   manager.reopenTimes = [now, now, now];
   const before7 = manager.reopenCount;
   swap(wal);
-  manager.walTick(); manager.walTick();
+  await manager.walTick(); await manager.walTick();
   assert(manager.reopenCount === before7 && manager.walWatchPausedUntil > Date.now(), 'storm: the watch does not reopen and pauses');
-  manager.walTick(); manager.walTick();
+  await manager.walTick(); await manager.walTick();
   assert(manager.reopenCount === before7, 'paused watch does not reopen');
   resetStorm(manager);
-  manager.walTick(); manager.walTick();
+  await manager.walTick(); await manager.walTick();
   assert(manager.reopenCount === before7 + 1, 'watch resumes after the pause');
 
-  // 7b) One swap, several calls: a call whose handle was already replaced does not reopen again.
+  // 7b) Neither of two overlapping failures can retry on a replaced handle.
   resetStorm(manager);
   const before7b = manager.reopenCount;
-  calls = 0;
-  const r7b = await manager.runWithIoRecovery('readGraph', async () => {
-    calls++;
-    if (calls === 1) { manager.reopenDb('other-call', true); throw ioErr(); }
-    return 'ok';
-  });
-  assert(r7b === 'ok' && calls === 2 && manager.reopenCount === before7b + 1, 'second caller reuses the new handle: one reopen, one retry');
+  const both = await Promise.allSettled(['readGraph','openNodes'].map(name =>
+    manager.runWithIoRecovery(name, async () => { throw ioErr(); })));
+  assert(both.every(r => r.status === 'rejected' && r.reason.code === 'SQLITE_IOERR_WRITE')
+    && manager.reopenCount === before7b + 1, 'one shared recovery, no replay');
 
   // 8) A checkpoint that fails with an I/O error reopens.
   resetStorm(manager);
@@ -183,6 +180,7 @@ try {
   wrapped.pragma = (sql, o) => { if (/wal_checkpoint/.test(sql)) throw ioErr(); return realPragma(sql, o); };
   await manager.createEntities([{ name: 'ckpt', entityType: 'TEST', observations: ['c'] }]); // WAL has bytes
   manager.checkpointWal();
+  await manager.recovering;
   assert(manager.reopenCount === before8 + 1 && manager.db !== wrapped, 'checkpoint IOERR → reopen with a new handle');
 
   // 9) Reopen failure: the engine stays up, retries with backoff, and recovers.
@@ -195,10 +193,10 @@ try {
     const before9 = manager.reopenCount;
     block();
     let ok9 = null;
-    try { ok9 = manager.reopenDb('test-fail'); } finally { restore(); }
+    try { ok9 = await manager.reopenDb('test-fail'); } finally { restore(); }
     assert(ok9 === false && manager.db === null && manager.dbDown?.tries === 1, 'failed reopen leaves db null and records dbDown');
     manager.dbDown.nextAt = 0;
-    assert(manager.walTick() === true && manager.db !== null && manager.dbDown === null, 'next tick retries and recovers');
+    assert(await manager.walTick() === true && manager.db !== null && manager.dbDown === null, 'next tick retries and recovers');
     assert(manager.reopenCount === before9 + 1, 'the recovery counts as one reopen');
 
     // 9b) The last failed try hands over to the full shutdown (onFatal), not a live dead server.
@@ -207,15 +205,15 @@ try {
     manager.onFatal = () => { fatal++; };
     block();
     try {
-      manager.reopenDb('test-fail-2');                 // try 1
+      await manager.reopenDb('test-fail-2');                 // try 1
       manager.dbDown.tries = 9; manager.dbDown.nextAt = 0;
-      manager.walTick();                               // try 10 → fatal
+      await manager.walTick();                               // try 10 → fatal
     } finally { restore(); }
     assert(fatal === 1 && process.exitCode === 1, `10th failed reopen calls onFatal once (fatal=${fatal})`);
     process.exitCode = 0;
     manager.onFatal = null;
     manager.dbDown.tries = 0; manager.dbDown.nextAt = 0;
-    assert(manager.walTick() === true && manager.db !== null, 'recovers once the path is readable again');
+    assert(await manager.walTick() === true && manager.db !== null, 'recovers once the path is readable again');
   } else {
     console.log('  SKIPPED (root): chmod-based reopen failure');
   }
@@ -250,8 +248,8 @@ try {
   manager.shuttingDown = true;
   const before10 = manager.reopenCount;
   swap(wal);
-  manager.walTick(); manager.walTick();
-  assert(manager.reopenDb('late') === false && manager.reopenCount === before10, 'no reopen once shutting down');
+  await manager.walTick(); await manager.walTick();
+  assert(await manager.reopenDb('late') === false && manager.reopenCount === before10, 'no reopen once shutting down');
 
   console.log('wal-sidecar-guard: ALL PASS');
 } finally {

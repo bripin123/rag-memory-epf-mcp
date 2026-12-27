@@ -71,6 +71,13 @@ export class BackfillCoordinator {
   private reconPromise: Promise<void> | null = null;
   private kickTimer: ReturnType<typeof setTimeout> | null = null;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private paused = false;
+  pauseScheduling(): void {
+    this.paused = true;
+    if (this.kickTimer) clearTimeout(this.kickTimer);
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.kickTimer = this.sweepTimer = null;
+  }
   private shuttingDown = false;
   private connLossReruns = 0;
   private scanning = false;
@@ -295,7 +302,7 @@ export class BackfillCoordinator {
         this.connLossReruns++;
         this.recon = 'pending';
         this.reconPromise = null;
-        if (this.deps.db()) setTimeout(() => { void this.runReconciliation(); }, 0).unref?.();
+        if (this.deps.db()) setTimeout(() => { if (!this.paused && !this.shuttingDown) void this.runReconciliation(); }, 0).unref?.();
         console.error(`↻ reconciliation interrupted by a reconnect — rerun ${this.connLossReruns}/${CONN_LOSS_RERUN_MAX}`);
         return;
       }
@@ -428,7 +435,7 @@ export class BackfillCoordinator {
   // Debounced automatic-backfill trigger. No-op unless the shared barrier is
   // open; disabled mode never scans, never records failures (spec §3 N4).
   kick(): void {
-    if (this.shuttingDown || this.deps.gateIsDisabled()) return;
+    if (this.paused || this.shuttingDown || this.deps.gateIsDisabled()) return;
     if (!this.eligible) return;
     // A kick landing during a running scan must not be LOST (beta 4R M2): the
     // running scan works from a snapshot and may miss rows created after it —
@@ -454,6 +461,7 @@ export class BackfillCoordinator {
   }
 
   sweepStart(): void {
+    if (this.paused || this.shuttingDown) return;
     if (this.deps.mode() === 'off') return;
     if (this.sweepTimer) return;
     this.sweepTimer = setInterval(() => this.kick(), SWEEP_MS);

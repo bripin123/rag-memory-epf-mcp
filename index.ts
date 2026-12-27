@@ -6,7 +6,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { checkDbOpen } from './src/db-open-check.js';
+import { checkDbOpen, DbOpenCheckError } from './src/db-open-check.js';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import { get_encoding } from 'tiktoken';
@@ -504,14 +504,24 @@ export class RAGKnowledgeGraphManager {
     await this.openSession(opts.__testForceFkOff === true);
   }
 
+  private requireExisting = false;
+  private openIdentity = '';
+
   private async openSession(forceFkOff = false) {
+    this.requireExisting ||= !!fsSync.statSync(DB_FILE_PATH, {throwIfNoEntry:false});
     await checkDbOpen(DB_FILE_PATH, process.env.RAG_MEMORY_DB_OPEN_CHECK, this.openAbort.signal);
     if (this.shuttingDown) throw new Error("Server shutting down");
-    const db = this.openConnection();
+    const st = fsSync.statSync(DB_FILE_PATH, {bigint:true, throwIfNoEntry:false});
+    if (this.requireExisting && !st) throw new Error('db_missing: existing database unavailable');
+    const db = this.openConnection(this.requireExisting || !!st);
+    this.requireExisting = true;
+    const live = fsSync.statSync(DB_FILE_PATH, {bigint:true});
+    this.openIdentity = live.ino ? live.dev + ':' + live.ino : '';
     await this.enableWalAtStartup(db);
     this.configureConnection(db, forceFkOff);
-
-
+    this.dictionaryCache = null;
+    delete this.vectorSlotLast.chunks;
+    delete this.vectorSlotLast.entity_embeddings;
     await this.runMigrations();
     this.currentProfileId = this.ensureCurrentProfile();
     // v14 (spec §7.2): 런타임이 기본 chunker 의 SSOT — 마이그레이션의 리터럴은 동결된
@@ -567,7 +577,11 @@ export class RAGKnowledgeGraphManager {
   async dispatch<T>(name: string, fn: () => Promise<T>): Promise<T> {
     this.activeRequests++;
     try {
-      if (this.opening || !this.db) await this.ensureDbOpen();
+      if (this.recovering) {
+        if (!await this.recovering) throw this.lastOpenError;
+      } else if (this.dbDown) {
+        if (!await this.retryOpen()) throw this.lastOpenError;
+      } else if (this.opening || !this.db) await this.ensureDbOpen();
       if (this.shuttingDown) throw new Error('Server shutting down');
       return await this.runWithIoRecovery(name, fn);
     } finally {
@@ -576,8 +590,8 @@ export class RAGKnowledgeGraphManager {
     }
   }
 
-  private openConnection(): Database.Database {
-    this.db = new Database(DB_FILE_PATH);
+  private openConnection(fileMustExist: boolean): Database.Database {
+    this.db = new Database(DB_FILE_PATH, {fileMustExist});
     sqliteVec.load(this.db);
     registerVecSlotFunctions(this.db);   // vec_slot_valid() for the D1c searchability predicate
     return this.db;
@@ -1160,7 +1174,7 @@ export class RAGKnowledgeGraphManager {
     } catch (e) {
       // An I/O error here means the connection is pointing at a file that is no longer the one
       // at the path (see guardSidecars). Retrying on the same connection cannot succeed.
-      if (isIoError(e)) this.reopenDb(`checkpoint-${(e as { code?: string }).code}`, true);
+      if (isIoError(e)) void this.reopenDb(`checkpoint-${(e as { code?: string }).code}`, true);
       return false; // inside a transaction, or the file is locked — the next tick retries
     }
   }
@@ -1215,8 +1229,9 @@ export class RAGKnowledgeGraphManager {
   }
 
   // Runs on the WAL keeper tick. Returns true when it reopened.
-  walTick(): boolean {
+  async walTick(): Promise<boolean> {
     if (this.shuttingDown) return false;
+    if (this.pendingReopen) return this.drainRecovery();
     if (!this.db) return this.dbDown ? this.retryOpen() : false;
     if (this.walWatchOff || Date.now() < this.walWatchPausedUntil) return false;
     const w = fsSync.statSync(DB_FILE_PATH + '-wal', { throwIfNoEntry: false, bigint: true });
@@ -1232,7 +1247,6 @@ export class RAGKnowledgeGraphManager {
     // Two consecutive ticks, so a value that flickers back within a second is not a swap.
     if (++this.walMismatchTicks < 2) return false;
     const reason = !w ? 'wal-missing' : !walOk ? 'wal-inode-changed' : 'shm-inode-changed';
-    if (this.inFlight > 0) { this.pendingReopen = reason; return false; }
     return this.reopenDb(reason);
   }
 
@@ -1241,49 +1255,59 @@ export class RAGKnowledgeGraphManager {
     return this.reopenTimes.filter(t => now - t < REOPEN_STORM_WINDOW_MS).length;
   }
 
-  // Close and reopen the connection with the same configuration. Migrations are not rerun.
-  // Returns false when there was nothing to reopen or the reopen failed (the engine then
-  // retries with backoff from the keeper tick and, after REOPEN_MAX_TRIES, exits so the host
-  // sees a failed server instead of a live one that answers every call with an error).
-  // force = an I/O error was seen on this handle: reopen even inside the storm window (holding a
-  // dead handle helps nobody). The storm brake is for the inode watch.
-  reopenDb(reason: string, force = false): boolean {
-    if (this.shuttingDown || !this.db) return false;
-    if (!force && this.stormCount() >= REOPEN_STORM_MAX) {
-      // Keep the connection; pause the inode watch so a flickering file system cannot make
-      // this a once-a-second close/open loop. An IOERR path still gets its error.
-      this.walWatchPausedUntil = Date.now() + WAL_WATCH_PAUSE_MS;
-      console.error(`⚠️ reopen storm (${REOPEN_STORM_MAX} in ${REOPEN_STORM_WINDOW_MS / 1000}s) — watch paused, reason=${reason}`);
-      return false;
-    }
-    this.noteWrites();   // rows changed on the old connection are announced before its count is gone
-    const old = this.db;
-    // Salvage: frames committed to the old WAL after the last checkpoint (≤1 s) go to the main
-    // file if the old descriptor is still readable. An I/O error here just means they are gone.
-    // busy_timeout 0: another engine's read snapshot must not stall this for 5 s.
-    try { old.pragma('busy_timeout = 0'); old.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* old file unreadable */ }
-    try { old.close(); } catch { /* the handle may already be unusable */ }
-    this.db = null;
-    this.reopenTimes.push(Date.now());
-    return this.openAfterClose(reason);
+  // All causes (watch, checkpoint, tools, backoff) share a single drained reopen.
+  private recovering: Promise<boolean> | null = null;
+  private lastOpenError: unknown;
+
+  private recover(reason: string): Promise<boolean> {
+    if (this.recovering) return this.recovering;
+    this.recovering = this.openAfterClose(reason).finally(() => { this.recovering = null; });
+    return this.recovering;
   }
 
-  private openAfterClose(reason: string): boolean {
+  async reopenDb(reason: string, force = false): Promise<boolean> {
+    if (this.shuttingDown) return false;
+    if (this.recovering) return this.recovering;
+    if (!this.db || this.opening) return false;
+    if (!force && this.stormCount() >= REOPEN_STORM_MAX) {
+      this.walWatchPausedUntil = Date.now() + WAL_WATCH_PAUSE_MS;
+      console.error(`⚠️ reopen storm — watch paused, reason=${reason}`);
+      return false;
+    }
+    this.pendingReopen = reason;
+    this.coordinator?.pauseScheduling();
+    return this.drainRecovery();
+  }
+
+  private async drainRecovery(): Promise<boolean> {
+    if (this.recovering) return this.recovering;
+    const reason = this.pendingReopen;
+    if (!reason || !this.db || this.shuttingDown || this.inFlight || this.coordinator?.busy) return false;
+    this.pendingReopen = null;
+    const old = this.db;
+    this.noteWrites();
+    try { old.pragma('busy_timeout = 0'); old.pragma('wal_checkpoint(TRUNCATE)'); }
+    catch (e) { console.error('⚠️ checkpoint before recovery failed', e); }
+    try { old.close(); } catch (e) { console.error('⚠️ close before recovery failed', e); }
+    this.db = null;
+    this.reopenTimes.push(Date.now());
+    return this.recover(reason);
+  }
+
+  private async openAfterClose(reason: string): Promise<boolean> {
     try {
-      // Reopens are synchronous and already have their own backoff below.
-      const db = this.openConnection();
-      db.pragma('journal_mode = WAL');
-      this.configureConnection(db);
-      this.guardSidecars();
+      await this.ensureDbOpen();
     } catch (e) {
-      try { this.db?.close(); } catch { /* half-open */ }
-      this.db = null;
+      this.lastOpenError = e;
+      if (this.shuttingDown || e instanceof DbOpenCheckError) {
+        this.dbDown = null;
+        return false;
+      }
       const tries = (this.dbDown?.tries ?? 0) + 1;
-      const delay = Math.min(1000 * 2 ** (tries - 1), 60_000);
-      this.dbDown = { reason, tries, nextAt: Date.now() + delay };
+      const wait = Math.min(1000 * 2 ** (tries - 1), 60_000);
+      this.dbDown = { reason, tries, nextAt: Date.now() + wait };
       console.error(`❌ db reopen failed (reason=${reason}, try=${tries}): ${(e as Error).message}`);
       if (tries >= REOPEN_MAX_TRIES) {
-        console.error('❌ database cannot be reopened — exiting so the host shows a failed server');
         process.exitCode = 1;
         if (this.onFatal) this.onFatal();
         else void this.shutdownAll().finally(() => process.exit(process.exitCode ?? 1));
@@ -1291,46 +1315,52 @@ export class RAGKnowledgeGraphManager {
       return false;
     }
     this.dbDown = null;
-    this.pendingReopen = null;
+    this.lastOpenError = undefined;
     this.reopenCount++;
     console.error(`🔁 db reopened (reason=${reason}, n=${this.reopenCount}, walsz-before=${this.lastWalSize})`);
-    // A reconciliation cut short by the old handle is 'pending', not failed — run it again.
-    if (this.coordinator?.reconState === 'pending') void this.startReconciliation().catch(() => { /* logged inside */ });
     return true;
   }
 
-  private retryOpen(): boolean {
-    if (this.shuttingDown) return false;
-    if (!this.dbDown || Date.now() < this.dbDown.nextAt) return false;
-    return this.openAfterClose(`retry-${this.dbDown.reason}`);
+  private async retryOpen(): Promise<boolean> {
+    if (this.shuttingDown || !this.dbDown || Date.now() < this.dbDown.nextAt) return false;
+    return this.recover(this.dbDown.reason);
   }
 
-  // Tool-call wrapper: an SQLITE_IOERR* reopens the connection. The call is retried once only
-  // when the tool is idempotent — a failed transaction is rolled back whole, but a tool can
-  // span several transactions, so a non-idempotent one gets the error back (after the reopen)
-  // and the caller decides. Too many reopens in a short window → no retry, surface the error.
+  // No replacement while a second caller or background writer could still use the old handle.
   async runWithIoRecovery<T>(tool: string, fn: () => Promise<T>): Promise<T> {
-    if (!this.db && this.dbDown) this.retryOpen();
-    const handle = this.db;
-    this.inFlight++;
-    try {
-      try {
-        return await fn();
-      } catch (e) {
-        if (!isIoError(e)) throw e;
-        const storm = this.stormCount() >= REOPEN_STORM_MAX;
-        // Several calls hit by one swap reopen once: if another call already replaced the
-        // handle, just use the new one.
-        const reopened = (this.db !== null && this.db !== handle)
-          || this.reopenDb(`tool-${tool}-${(e as { code?: string }).code}`, true);
-        if (storm || !reopened || !IDEMPOTENT_TOOLS.has(tool)) throw e;
-        return await fn();
+    if (this.pendingReopen || this.recovering) {
+      while (this.pendingReopen && !this.shuttingDown) {
+        if (this.inFlight || this.coordinator?.busy) await delay(10);
+        else await this.drainRecovery();
       }
+      if (this.recovering) await this.recovering;
+    }
+    if (!this.db || this.shuttingDown) throw this.lastOpenError ?? new Error('Database not available');
+    const original = this.openIdentity;
+    this.inFlight++;
+    let retry = false;
+    let failure: unknown;
+    try {
+      return await fn();
+    } catch (e) {
+      if (!isIoError(e)) throw e;
+      failure = e;
+      retry = this.inFlight === 1 && !this.coordinator?.busy && !this.pendingReopen &&
+        this.stormCount() < REOPEN_STORM_MAX && IDEMPOTENT_TOOLS.has(tool);
+      await this.reopenDb(`tool-${tool}-${(e as {code?:string}).code}`, true);
     } finally {
       this.inFlight--;
-      if (this.inFlight === 0 && this.pendingReopen) this.reopenDb(this.pendingReopen);
+      if (!this.inFlight && this.pendingReopen) await this.drainRecovery();
+    }
+    if (!retry || !this.db || !original || this.openIdentity !== original || this.shuttingDown || this.pendingReopen) throw failure;
+    this.inFlight++;
+    try { return await fn(); }
+    finally {
+      this.inFlight--;
+      if (!this.inFlight && this.pendingReopen) await this.drainRecovery();
     }
   }
+
 
   private walTimer: NodeJS.Timeout | null = null;
   private walSoon: NodeJS.Timeout | null = null;
@@ -1340,9 +1370,10 @@ export class RAGKnowledgeGraphManager {
   // backfill) are covered as well. noteActivity() only shortens the wait after a tool call.
   startWalKeeper(tickMs = 1000) {
     if (this.walTimer) return;
-    this.walTimer = setInterval(() => {
-      if (this.opening) return;
-      try { this.walTick(); } catch (e) { console.error(`⚠️ wal tick: ${(e as Error).message}`); }
+    this.walTimer = setInterval(async () => {
+      if (this.opening || this.recovering) return;
+      try { await this.walTick(); } catch (e) { console.error(`⚠️ wal tick: ${(e as Error).message}`); }
+      if (this.pendingReopen || this.opening || !this.db) return;
       try { this.maybeRebuildVectors(); } catch (e) { console.error(`⚠️ vec0 rebuild check: ${(e as Error).message}`); }
       this.checkpointWal();
       this.noteWrites();
