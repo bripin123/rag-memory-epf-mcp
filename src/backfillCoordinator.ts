@@ -126,11 +126,11 @@ export class BackfillCoordinator {
   private countNullWithVector(db: Database.Database): number {
     const ent = db.prepare(
       `SELECT COUNT(*) c FROM entity_embedding_metadata m
-       WHERE m.provenance_state IS NULL AND ${searchableVectorSql('entity_embeddings', 'm.rowid')}`
+       WHERE m.provenance_state IS NULL AND ${searchableVectorSql('entity_embeddings', 'm.rowid', 'scan')}`
     ).get() as { c: number };
     const chk = db.prepare(
       `SELECT COUNT(*) c FROM chunk_metadata m
-       WHERE m.provenance_state IS NULL AND ${searchableVectorSql('chunks', 'm.rowid')}`
+       WHERE m.provenance_state IS NULL AND ${searchableVectorSql('chunks', 'm.rowid', 'scan')}`
     ).get() as { c: number };
     return ent.c + chk.c;
   }
@@ -154,9 +154,9 @@ export class BackfillCoordinator {
     return this.countNullWithVector(db)
       // vec-slot-reuse r3 M2: searchable orphans only (validity-0 rows belong to the rebuild); vectorless
       // metadata counts only while still stamped (it is normalized to missing, not deleted, to keep its rowid).
-      + q(`SELECT COUNT(*) c FROM entity_embeddings_rowids m WHERE m.rowid NOT IN (SELECT rowid FROM entity_embedding_metadata) AND ${searchableVectorSql('entity_embeddings', 'm.rowid')}`)
+      + q(`SELECT COUNT(*) c FROM entity_embeddings_rowids m WHERE m.rowid NOT IN (SELECT rowid FROM entity_embedding_metadata) AND ${searchableVectorSql('entity_embeddings', 'm.rowid', 'scan')}`)
       // IN-42: searchable chunk vectors without chunk_metadata (same rule as entity orphans)
-      + q(`SELECT COUNT(*) c FROM chunks_rowids m WHERE m.rowid NOT IN (SELECT rowid FROM chunk_metadata) AND ${searchableVectorSql('chunks', 'm.rowid')}`)
+      + q(`SELECT COUNT(*) c FROM chunks_rowids m WHERE m.rowid NOT IN (SELECT rowid FROM chunk_metadata) AND ${searchableVectorSql('chunks', 'm.rowid', 'scan')}`)
       + q(`SELECT COUNT(*) c FROM entity_embedding_metadata WHERE provenance_state IS NOT NULL AND rowid NOT IN (SELECT rowid FROM entity_embeddings_rowids)`)
       + q(`SELECT COUNT(*) c FROM entity_embedding_metadata WHERE provenance_state IS NOT NULL AND profile_id IS NOT ?`, profileId)
       + q(`SELECT COUNT(*) c FROM chunk_metadata m WHERE m.provenance_state IS NOT NULL AND m.profile_id IS NOT ? AND m.rowid IN (SELECT rowid FROM chunks_rowids)`, profileId)
@@ -189,7 +189,7 @@ export class BackfillCoordinator {
       if (this.shuttingDown) throw new Error('shutdown during sanitation');
       const orphans = db.prepare(
         `SELECT m.rowid FROM entity_embeddings_rowids m
-         WHERE m.rowid NOT IN (SELECT rowid FROM entity_embedding_metadata) AND ${searchableVectorSql('entity_embeddings', 'm.rowid')} LIMIT ${RECON_BATCH}`
+         WHERE m.rowid NOT IN (SELECT rowid FROM entity_embedding_metadata) AND ${searchableVectorSql('entity_embeddings', 'm.rowid', 'scan')} LIMIT ${RECON_BATCH}`
       ).all() as Array<{ rowid: number }>;
       if (orphans.length === 0) break;
       batchTx(() => { for (const r of orphans) { deleteVector(db, 'entity_embeddings', r.rowid); touched++; } });
@@ -201,7 +201,7 @@ export class BackfillCoordinator {
       if (this.shuttingDown) throw new Error('shutdown during sanitation');
       const orphans = db.prepare(
         `SELECT m.rowid FROM chunks_rowids m
-         WHERE m.rowid NOT IN (SELECT rowid FROM chunk_metadata) AND ${searchableVectorSql('chunks', 'm.rowid')} LIMIT ${RECON_BATCH}`
+         WHERE m.rowid NOT IN (SELECT rowid FROM chunk_metadata) AND ${searchableVectorSql('chunks', 'm.rowid', 'scan')} LIMIT ${RECON_BATCH}`
       ).safeIntegers(true).all() as Array<{ rowid: bigint }>;
       if (orphans.length === 0) break;
       batchTx(() => { for (const r of orphans) { deleteVector(db, 'chunks', r.rowid); touched++; } });
@@ -340,7 +340,7 @@ export class BackfillCoordinator {
       // sanitize().
       const rows = db.prepare(
         `SELECT m.rowid, m.entity_id, m.embedding_text FROM entity_embedding_metadata m
-         WHERE m.provenance_state IS NULL AND ${searchableVectorSql('entity_embeddings', 'm.rowid')} LIMIT ${RECON_BATCH}`
+         WHERE m.provenance_state IS NULL AND ${searchableVectorSql('entity_embeddings', 'm.rowid', 'scan')} LIMIT ${RECON_BATCH}`
       ).all() as Array<{ rowid: number; entity_id: string; embedding_text: string | null }>;
       if (rows.length === 0) return;
       for (const row of rows) {
@@ -403,7 +403,7 @@ export class BackfillCoordinator {
       if (this.shuttingDown) throw new Error('shutdown during reconciliation');
       const rows = db.prepare(
         `SELECT m.rowid, m.text FROM chunk_metadata m
-         WHERE m.provenance_state IS NULL AND ${searchableVectorSql('chunks', 'm.rowid')} LIMIT ${RECON_BATCH}`
+         WHERE m.provenance_state IS NULL AND ${searchableVectorSql('chunks', 'm.rowid', 'scan')} LIMIT ${RECON_BATCH}`
       ).all() as Array<{ rowid: number; text: string | null }>;
       if (rows.length === 0) return;
       for (const row of rows) {
@@ -648,7 +648,7 @@ export class BackfillCoordinator {
        WHERE ${searchableVectorSql('entity_embeddings', 'm.rowid', 'scan')} GROUP BY m.provenance_state`);
     const entBy = entQ.rows;
     const orphanQ = (t: 'chunks' | 'entity_embeddings', meta: string): number | undefined => {
-      try { return (db.prepare(`SELECT COUNT(*) c FROM ${t}_rowids m WHERE m.rowid NOT IN (SELECT rowid FROM ${meta}) AND ${searchableVectorSql(t, 'm.rowid')}`).get() as { c: number }).c; }
+      try { return (db.prepare(`SELECT COUNT(*) c FROM ${t}_rowids m WHERE m.rowid NOT IN (SELECT rowid FROM ${meta}) AND ${searchableVectorSql(t, 'm.rowid', 'scan')}`).get() as { c: number }).c; }
       catch (e) { if (!(e instanceof VecSlotError) && !String((e as Error).message).includes('vec0 slot')) throw e; return undefined; }
     };
     const chunkOrphans = orphanQ('chunks', 'chunk_metadata');

@@ -510,7 +510,7 @@ writer must preserve them.
    "Has a vector" means **searchable**: use `searchableVectorSql(table, rowidExpr)` (LEFT JOIN `_rowids`/`_chunks` +
    the `vec_slot_valid()` function registered in `openConnection`), not `JOIN <table> ON rowid` — that join is true for
    validity-0 rows. An unresolvable slot position raises (`VecSlotError`); it is never counted as missing or embedded.
-   In coverage and background backfill use `searchableVectorSql(table, rowidExpr, 'scan')`:
+   In coverage, background backfill, sanitation and reconciliation use `searchableVectorSql(table, rowidExpr, 'scan')`:
    group slot owners once per statement, including orphan owners. Keep both passes independent.
    With 48 rows the instrumented key reads per pass fell from 4,656 to 96 (`test/slot-scan.test.mjs`).
    The idle rebuild (`maybeRebuildVectors`, WAL keeper tick) and its limits are in `specs/changes/vec-slot-reuse`
