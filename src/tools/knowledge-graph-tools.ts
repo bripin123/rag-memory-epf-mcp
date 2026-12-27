@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { searchScopeSchema } from '../searchScope.js';
+import { searchScopeCapability, searchScopeSchema } from '../searchScope.js';
 import { ToolDefinition, ToolCapabilityInfo, ToolRegistrationDescription } from './types.js';
 
 // === CREATE ENTITIES TOOL ===
@@ -296,8 +296,6 @@ export const addObservationsTool: ToolDefinition = {
 
 // === HYBRID SEARCH TOOL ===
 
-const scopeDescription = 'Narrow document retrieval only, not access control. Combine filters with AND. Use nonempty documentIds, literal documentIdPrefix, nonempty types, or inclusive YYYY-MM-DD createdSince / createdUntil.';
-
 const hybridSearchCapability: ToolCapabilityInfo = {
   description: 'Perform hybrid search over vector and FTS5 candidates with default reciprocal rank fusion and an optional legacy graph re-ranker',
   parameters: {
@@ -312,7 +310,7 @@ const hybridSearchCapability: ToolCapabilityInfo = {
         description: 'Maximum number of results to return AND the retrieval depth (each query variant requests up to limit x 3 vector and up to limit x 3 FTS candidates, then merged), so hybridSearch(q, 30) cut to 10 can differ from hybridSearch(q, 10)',
         default: 5
       },
-      scope: { type: 'object', description: scopeDescription, optional: true },
+      scope: searchScopeCapability,
       useGraph: {
         type: 'boolean',
         description: 'Opt-in legacy/experimental graph re-ranker (default false since v5.3.0 — measured to hurt known-item retrieval). It only re-orders the vector/FTS candidate pool; for relationship exploration use openNodes -> getNeighbors instead',
@@ -373,7 +371,7 @@ chunk out of the top-5 in ~40% of known-item queries. For relationship explorati
 - query: Search query — a natural-language question or an exact term/identifier (string, required)
 - limit: Maximum results to return AND retrieval depth (up to limit x 3 vector and limit x 3 FTS candidates per query variant), default 5 (number, optional). For comparisons fix the call limit and cut k from the returned list
 - useGraph: Enable knowledge graph re-ranking, default false / opt-in (boolean, optional)
-- scope (optional): ${scopeDescription} Read type and created from leading Markdown frontmatter, then metadata.type and metadata.date per missing field. scope.missing_documents counts documents within ID filters missing any required field.
+- scope (optional): ${searchScopeCapability.description} Read type and created from leading Markdown frontmatter, then metadata.type and metadata.date only for absent fields. Invalid or duplicate fields count as missing. scope.missing_documents counts documents within ID filters missing any required field.
 </parameters>
 
 <examples>
@@ -383,7 +381,7 @@ chunk out of the top-5 in ~40% of known-item queries. For relationship explorati
 </examples>`;
 
 const hybridSearchSchema: z.ZodRawShape = {
-  scope: searchScopeSchema.describe(scopeDescription).optional(),
+  scope: searchScopeSchema.optional(),
   query: z.string().describe('The search query to find relevant information'),
   limit: z.number().optional().default(5).describe('Maximum number of results to return; also the retrieval depth (up to limit x 3 vector and limit x 3 FTS candidates per query variant)'),
   useGraph: z.boolean().optional().default(false).describe('Opt-in legacy/experimental graph re-ranker (default false since v5.3.0; measured to hurt known-item retrieval; for exploration use openNodes -> getNeighbors)'),

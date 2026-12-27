@@ -93,7 +93,9 @@ You can also specify `documentIds` (exact strings) and `createdUntil`. Filters i
 Lists accept one or more alternatives. Prefixes are literal and case-sensitive.
 Date bounds include both endpoints (YYYY-MM-DD). The engine reads top-level
 single-line `type` and `created` values from a closed leading Markdown header at
-query time, falling back per field to `metadata.type` and `metadata.date`.
+query time. Only absent keys fall back to `metadata.type` or `metadata.date`.
+An invalid or duplicate key counts as missing without affecting its sibling.
+Empty scopes and reversed date ranges are rejected before opening the database.
 `scope.missing_documents` counts documents within the ID filters lacking one
 or more required values, once per document. Coverage still describes the whole
 database. Scope narrows retrieval and provides no access control.

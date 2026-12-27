@@ -1,7 +1,8 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 
-const nonblank = z.string().regex(/\S/, 'Expected a nonblank string');
+const nonblankPattern = /\S/;
+const nonblank = z.string().regex(nonblankPattern, 'Expected a nonblank string');
 const day = z.string().date();
 export const searchScopeSchema = z.object({
   documentIds: z.array(nonblank).min(1).optional(),
@@ -9,8 +10,31 @@ export const searchScopeSchema = z.object({
   types: z.array(nonblank).min(1).optional(),
   createdSince: day.optional(),
   createdUntil: day.optional(),
-}).strict();
+}).strict().superRefine((scope, ctx) => {
+  if (!Object.values(scope).some(v => v !== undefined)) {
+    ctx.addIssue({ code: 'custom', message: 'scope requires at least one filter' });
+  }
+  const { createdSince, createdUntil } = scope;
+  if (createdSince && createdUntil && createdSince > createdUntil) {
+    ctx.addIssue({ code: 'custom', message: 'createdSince must not exceed createdUntil' });
+  }
+});
 export type SearchScope = z.infer<typeof searchScopeSchema>;
+
+// JSON Schema cannot infer constraints from the refinement callback.
+// Share this declaration between tools/list and capability introspection.
+const textItem = { type: 'string', pattern: nonblankPattern.source };
+export const searchScopeCapability = {
+  type: 'object', optional: true, additionalProperties: false, minProperties: 1, required: [],
+  description: 'Narrow document retrieval only, not access control. Supply at least one filter. Filters intersect. createdSince must not exceed createdUntil.',
+  properties: {
+    documentIds: { type: 'array', items: textItem, minItems: 1, description: 'Match any exact document ID.' },
+    documentIdPrefix: { ...textItem, description: 'Literal, case-sensitive prefix of the document ID.' },
+    types: { type: 'array', items: textItem, minItems: 1, description: 'Match any listed frontmatter type or, if absent, metadata.type.' },
+    createdSince: { type: 'string', format: 'date', description: 'Earliest creation day, inclusive (YYYY-MM-DD).' },
+    createdUntil: { type: 'string', format: 'date', description: 'Latest creation day, inclusive (YYYY-MM-DD).' },
+  } satisfies Record<keyof SearchScope, object>,
+};
 
 type DocumentRow = { id: string; content: string; metadata: string | null };
 
@@ -24,11 +48,14 @@ function headerFields(content: string) {
   if (!end) return {};
   const fields: { type?: string; created?: string } = {};
   for (const line of rest.slice(0, end.index).split(/\r?\n/)) {
-    const match = /^(type|created):[ \t]+(.*)$/.exec(line);
+    const match = /^(type|created):(?:[ \t]+(.*))?$/.exec(line);
     if (!match) continue;
     const key = match[1] as keyof typeof fields;
-    if (key in fields) return {}; // ambiguous duplicate
-    const raw = match[2].trim();
+    // Preserve presence even for an invalid value. Only absent keys may
+    // inherit metadata, and a duplicate must not erase the other field.
+    if (key in fields) { fields[key] = undefined; continue; }
+    fields[key] = undefined;
+    const raw = (match[2] ?? '').trim();
     const quoted = /^(?:"([^"]*)"|'([^']*)')(?:[ \t]+#.*)?$/.exec(raw);
     const plain = raw.replace(/[ \t]#.*$/, '').trim();
     if (quoted) fields[key] = (quoted[1] ?? quoted[2]).trim() || undefined;
@@ -40,10 +67,6 @@ function headerFields(content: string) {
 export function resolveSearchScope(db: Database.Database, input: SearchScope) {
   const scope = searchScopeSchema.parse(input);
   const { createdSince, createdUntil } = scope;
-  if (!Object.values(scope).some(v => v !== undefined)) throw new Error('scope requires at least one filter');
-  if (createdSince && createdUntil && createdSince > createdUntil) {
-    throw new Error('createdSince must not exceed createdUntil');
-  }
   const { ids, missing } = matchingDocuments(db, scope);
 
   // Inference and optional summaries yield to other writers. Re-read only
@@ -53,7 +76,7 @@ export function resolveSearchScope(db: Database.Database, input: SearchScope) {
     const documentIds = candidates.flatMap(r => r.source_id && ids.has(r.source_id) ? [r.source_id] : []);
     return matchingDocuments(db, { ...scope, documentIds }).ids;
   }
-  return { recheck, json: JSON.stringify([...ids]), info: { missing_documents: missing } };
+  return { recheck, empty: ids.size === 0, json: JSON.stringify([...ids]), info: { missing_documents: missing } };
 }
 
 function matchingDocuments(db: Database.Database, scope: SearchScope) {
@@ -74,8 +97,8 @@ function matchingDocuments(db: Database.Database, scope: SearchScope) {
       const head = headerFields(row.content);
       let meta;
       try { meta = JSON.parse(row.metadata ?? '{}'); } catch { meta = {}; }
-      const type = head.type ?? meta?.type;
-      const date = head.created ?? meta?.date;
+      const type = 'type' in head ? head.type : (typeof meta?.type === 'string' ? meta.type.trim() : undefined);
+      const date = 'created' in head ? head.created : (typeof meta?.date === 'string' ? meta.date.trim() : undefined);
       if ((types && (typeof type !== 'string' || !type.trim())) ||
           (needsDate && !day.safeParse(date).success)) {
         missing++;

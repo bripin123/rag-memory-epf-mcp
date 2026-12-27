@@ -4884,15 +4884,35 @@ export class RAGKnowledgeGraphManager {
     // Parity with searchNodes (beta 1R supplement): an unsearchable query gets
     // an explicit warning instead of a silent empty envelope.
     const ftsUnsearchable = compileFtsLiteralQuery(query) === null;
+    let vectorDegraded = !this.coordinator?.eligible;
+    let degradationReason: string | undefined = vectorDegraded ? this.degradationReason() : undefined;
+    let primaryQueryEmbedding: Float32Array | null = null;
+    const selection = scope === undefined ? undefined : resolveSearchScope(this.db, scope);
+    const scopeFields = selection ? { scope: selection.info } : {};
+    const finish = (results: EnhancedSearchResult[]) => {
+      // v3.6 envelope (spec §5c, breaking): search_mode moved from per-item to
+      // top-level so state is visible even on empty results; coverage tells the
+      // caller how much of the corpus is actually vector-searchable.
+      const cov = this.coordinator?.coverage();
+      const chunkPct = cov && cov.chunk.total > 0 ? Math.round((cov.chunk.embedded / cov.chunk.total) * 100) : 100;
+      const graphPct = cov && cov.entity.total > 0 ? Math.round((cov.entity.embedded / cov.entity.total) * 100) : 100;
+      const search_mode = vectorDegraded ? 'fts-only' : (chunkPct < 100 ? 'hybrid-partial' : 'hybrid');
+      return {
+        results,
+        ...scopeFields,
+        search_mode,
+        model_state: this.gate.status.state,
+        coverage: { chunk_pct: chunkPct, graph_coverage_pct: graphPct },
+        ...(degradationReason ? { degradation_reason: degradationReason } : {}),
+        ...(ftsUnsearchable ? { warning: 'query has no searchable terms for FTS' } : {}),
+      } as const;
+    };
+    if (selection?.empty) return finish([]);
+
     const queryVariants = this.buildCrossLingualVariants(query);
     if (queryVariants.length > 1) {
       console.error(`🌐 Cross-lingual variants: ${queryVariants.slice(1).join(' | ')}`);
     }
-    let vectorDegraded = false;
-    let primaryQueryEmbedding: Float32Array | null = null;
-
-    const selection = scope === undefined ? undefined : resolveSearchScope(this.db, scope);
-    const scopeFields = selection ? { scope: selection.info } : {};
     const scopeParams = selection ? [selection.json] : [];
     // vec0 accepts an IN constraint on its rowids before KNN. Supplying
     // document IDs only on the outer join would lose lower-ranked hits.
@@ -4949,10 +4969,7 @@ export class RAGKnowledgeGraphManager {
     // v3.6 eligibility gate (spec §3): vector usage requires model_ready AND
     // reconciliation settled — otherwise FTS5-only, no waiting.
     const resultMap = new Map<string, ChunkSearchResult>();
-    let degradationReason: string | undefined;
-    if (!(this.coordinator?.eligible ?? false)) {
-      vectorDegraded = true;
-      degradationReason = this.degradationReason();
+    if (vectorDegraded) {
       console.error(`ℹ️ vector search not eligible (${degradationReason ?? 'unknown'}) — FTS5-only`);
     } else {
       try {
@@ -5074,20 +5091,7 @@ export class RAGKnowledgeGraphManager {
 
     if (vectorResults.length === 0) {
       console.error(`ℹ️ No vector or FTS5 matches found for "${query}"`);
-      // Empty results still carry state (spec §5c: envelope exists so callers
-      // can distinguish "nothing matched" from "vector search was degraded").
-      const covE = this.coordinator?.coverage();
-      const chunkPctE = covE && covE.chunk.total > 0 ? Math.round((covE.chunk.embedded / covE.chunk.total) * 100) : 100;
-      const graphPctE = covE && covE.entity.total > 0 ? Math.round((covE.entity.embedded / covE.entity.total) * 100) : 100;
-      return {
-        results: [],
-        ...scopeFields,
-        search_mode: vectorDegraded ? 'fts-only' : (chunkPctE < 100 ? 'hybrid-partial' : 'hybrid'),
-        model_state: this.gate.status.state,
-        coverage: { chunk_pct: chunkPctE, graph_coverage_pct: graphPctE },
-        ...(degradationReason ? { degradation_reason: degradationReason } : {}),
-        ...(ftsUnsearchable ? { warning: 'query has no searchable terms for FTS' } : {}),
-      };
+      return finish([]);
     }
 
     // Get entity information for graph enhancement — via the diagnostic seam (evaluation change
@@ -5269,22 +5273,7 @@ export class RAGKnowledgeGraphManager {
 
     console.error(`✅ Enhanced hybrid search completed: ${finalResults.length} results (${docResults} docs, ${entityResults} entities, ${relResults} relationships)`);
 
-    // v3.6 envelope (spec §5c, breaking): search_mode moved from per-item to
-    // top-level so state is visible even on empty results; coverage tells the
-    // caller how much of the corpus is actually vector-searchable.
-    const cov = this.coordinator?.coverage();
-    const chunkPct = cov && cov.chunk.total > 0 ? Math.round((cov.chunk.embedded / cov.chunk.total) * 100) : 100;
-    const graphPct = cov && cov.entity.total > 0 ? Math.round((cov.entity.embedded / cov.entity.total) * 100) : 100;
-    const search_mode = vectorDegraded ? 'fts-only' : (chunkPct < 100 ? 'hybrid-partial' : 'hybrid');
-    return {
-      results: finalResults,
-      ...scopeFields,
-      search_mode,
-      model_state: this.gate.status.state,
-      coverage: { chunk_pct: chunkPct, graph_coverage_pct: graphPct },
-      ...(degradationReason ? { degradation_reason: degradationReason } : {}),
-      ...(ftsUnsearchable ? { warning: 'query has no searchable terms for FTS' } : {}),
-    };
+    return finish(finalResults);
   }
 
   // v3.6 (spec §5c / 6R note 2): why is vector search degraded right now?

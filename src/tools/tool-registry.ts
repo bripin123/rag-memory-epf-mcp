@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { searchScopeCapability, searchScopeSchema } from '../searchScope.js';
 import { readFileSync } from 'node:fs';
 import { ToolDefinition, MCPTool } from './types.js';
 import { knowledgeGraphTools } from './knowledge-graph-tools.js';
@@ -67,6 +68,8 @@ export function convertToMCPTool(name: string, toolDef: ToolDefinition): MCPTool
  * Convert Zod type to JSON schema (simplified)
  */
 function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
+  // A refined object carries constraints beyond the underlying Zod shape.
+  if (zodType === searchScopeSchema) return searchScopeCapability;
   // Handle common Zod types
   if (zodType._def) {
     const def = zodType._def;
