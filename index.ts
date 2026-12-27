@@ -6,6 +6,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { checkDbOpen } from './src/db-open-check.js';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 import { get_encoding } from 'tiktoken';
@@ -456,6 +457,7 @@ function applyExcludePatterns(text: string, pattern?: string | string[]): string
 // Enhanced RAG-enabled Knowledge Graph Manager
 export class RAGKnowledgeGraphManager {
   private db: Database.Database | null = null;
+  private readonly openAbort = new AbortController();
   private encoding: any = null;
   gate!: EmbeddingGate;
   embeddingsMode: 'lazy' | 'eager' | 'off' = 'lazy';
@@ -482,6 +484,7 @@ export class RAGKnowledgeGraphManager {
   async initialize(opts: { skipModel?: boolean; gate?: EmbeddingGate; __testForceFkOff?: boolean } = {}) {
     console.error('🚀 Initializing RAG Knowledge Graph MCP Server...');
 
+    await checkDbOpen(DB_FILE_PATH, process.env.RAG_MEMORY_DB_OPEN_CHECK, this.openAbort.signal);
     const db = this.openConnection();
     await this.enableWalAtStartup(db);
     this.configureConnection(db, opts.__testForceFkOff === true);
@@ -1308,6 +1311,7 @@ export class RAGKnowledgeGraphManager {
   }
 
   cleanup() {
+    this.openAbort.abort();
     this.shuttingDown = true;
     if (this.walTimer) { clearInterval(this.walTimer); this.walTimer = null; }
     if (this.walSoon) { clearTimeout(this.walSoon); this.walSoon = null; }
