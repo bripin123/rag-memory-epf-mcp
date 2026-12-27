@@ -112,12 +112,27 @@ export function makeEmbedFn(model: (input: string, opts: any) => Promise<{ data:
   };
 }
 
-export function compileFtsLiteralQuery(q: string): string | null {
+// unicode61 keeps particles attached. Prefer the longest known ending and
+// never guess a stem by truncating an arbitrary compound (e.g. 인증취소).
+const KOREAN_ENDINGS = [
+  '으로부터', '에서부터', '에게서', '이라는', '라는', '하는', '하고', '하면', '하여', '해서',
+  '했던', '했다', '한다', '된다', '되는', '되면', '되어', '됐다', '에서', '에게', '으로',
+  '까지', '부터', '처럼', '보다', '마다', '이나', '이며', '이고', '이란', '들은', '들을', '들이', '들의',
+  '은', '는', '이', '가', '을', '를', '의', '에', '로', '와', '과', '도', '만', '한', '할', '함', '된', '될', '됨', '해', '돼',
+];
+
+export function compileFtsLiteralQuery(q: string, target: 'chunks' | 'entities' = 'chunks'): string | null {
   const sanitized = q.replace(/["\*\(\)\-]/g, ' ').trim();
   if (!sanitized) return null;
   const terms = sanitized.split(/\s+/).filter(t => t.length > 0);
   if (terms.length === 0) return null;
-  return terms.map(t => `"${t}"`).join(' OR ');
+  return terms.flatMap(t => {
+    if (target === 'entities' || !/[가-힣]/.test(t)) return [`"${t}"`];
+    const forms = [`"${t}"*`];
+    const ending = KOREAN_ENDINGS.find(e => t.endsWith(e) && Array.from(t).length - e.length >= 2);
+    if (ending) forms.push(`"${t.slice(0, -ending.length)}"*`);
+    return forms;
+  }).join(' OR ');
 }
 
 // dispose() releases the ONNX session, but the weights also sit in JS-owned buffers that V8 only
@@ -2531,7 +2546,7 @@ export class RAGKnowledgeGraphManager {
   // observations / entityType lexical match — no semantic-equivalence claim).
   // Temporal filters apply in SQL so LIMIT is not distorted.
   private searchNodesFts(query: string, limit: number, since?: string, until?: string): KnowledgeGraph & { warning?: string } {
-    const expr = compileFtsLiteralQuery(query);
+    const expr = compileFtsLiteralQuery(query, 'entities');
     if (expr === null) {
       return { entities: [], relations: [], warning: 'query has no searchable terms' };
     }
