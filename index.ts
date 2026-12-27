@@ -131,13 +131,16 @@ export function compileFtsLiteralQuery(q: string, target: 'chunks' | 'entities' 
   if (terms.length === 0) return null;
   // Avoid expanding a standalone syllable or the Latin/numeric tail of a
   // mixed identifier. Keep non-Korean terms and entity queries byte-exact.
-  const literal = (s: string) => /.[가-힣]$/u.test(s) ? `"${s}"*` : `"${s}"`;
+  const trimEdges = (s: string) => s.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '');
+  const literal = (s: string) => /[\p{L}\p{N}][가-힣]$/u.test(s) ? `"${s}"*` : `"${s}"`;
   return terms.flatMap(raw => {
     if (target === 'entities' || !/\p{Script=Hangul}/u.test(raw)) return [`"${raw}"`];
-    const term = raw.normalize('NFC').replace(/^\p{P}+|\p{P}+$/gu, '');
+    const term = trimEdges(raw.normalize('NFC'));
     const length = Array.from(term).length;
     const ending = KOREAN_ENDINGS.find(e => term.endsWith(e) && length - e.length >= 2);
-    return ending ? [literal(term), literal(term.slice(0, -ending.length))] : [literal(term)];
+    // Removing an ending can expose another separator (100%가, 1.이).
+    const stem = ending ? trimEdges(term.slice(0, -ending.length)) : '';
+    return Array.from(stem).length >= 2 ? [literal(term), literal(stem)] : [literal(term)];
   }).join(' OR ');
 }
 

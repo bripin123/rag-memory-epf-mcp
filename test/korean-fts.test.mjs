@@ -23,6 +23,8 @@ try {
     ['percent', '달성률 100% 달성'], ['thousand', '총 1000 건 처리'],
     ['path', '한글/bar 경로'], ['barcode', '한글/barcode 설명'],
     ['stems', '한국 시스템 로컬 기본 고객 화면'],
+    ['number', '항목 1 설명서'], ['option', '옵션 a 설명서'],
+    ['butterfly', '가 나비 날개'], ['many', '사용 사건 가방'],
   ]) await m.syncDocumentFromFile('/' + id + '.md', id, { content });
   simulateModelDown(m);
   assert.deepEqual((await m.searchNodes('인증')).entities, []);
@@ -39,7 +41,13 @@ try {
   assert.deepEqual(await hits('("인증을"*)'), ['auth', 'cert']);
   assert.equal(compileFtsLiteralQuery('집에'), '"집에"*');
   assert.equal(compileFtsLiteralQuery('전파하는 foo'), '"전파하는"* OR "전파"* OR "foo"');
+  const wrapped = ['`전파하는`', '<전파하는>', '전파하는~', '전파하는=', '전파하는+', '👉전파하는✅'];
+  const separated = ['가,나', '가.나', '가_나', '가+나', '가/사'];
   const cases = [
+    ['→이 설정', ['cfg']], ['1.이', []], ['a/의', []],
+    ['😀가', ['butterfly']], // standalone 가 in 가 나비, never 가방
+    ...['+사', '=사', '`사', '→이', '~이', ...separated].map(q => [q, []]),
+    ...wrapped.map(q => [q, ['spread']]),
     ['전파하는'.normalize('NFD'), ['spread']], ['전파'.normalize('NFD'), ['spread']],
     ['이 설정', ['cfg']], ['API의', ['api']], ['100%가', ['percent']], ['한글/bar', ['path']],
     ['전파하는?', ['spread']], ['「전파하는」', ['spread']], ['인증을,', ['auth', 'cert']],
@@ -50,6 +58,19 @@ try {
   for (const [q, expected] of cases) {
     const actual = await hits(q);
     if (JSON.stringify(actual) !== JSON.stringify(expected)) mismatches.push({ q, actual, expected });
+  }
+  const expressions = [
+    ['+사', '"사"'], ['=사', '"사"'], ['`사', '"사"'], ['→이', '"이"'], ['~이', '"이"'], ['😀가', '"가"'],
+    ...wrapped.map(q => [q, '"전파하는"* OR "전파"*']),
+    ...separated.map(q => [q, `"${q}"`]),
+    ['1.이', '"1.이"'], ['a/의', '"a/의"'], ['전파·이', '"전파·이" OR "전파"*'],
+    ['v2.가', '"v2.가" OR "v2"'], ['100%가', '"100%가" OR "100"'],
+    ['전파를/인증을', '"전파를/인증을"* OR "전파를/인증"*'],
+    ['`C++`', '"`C++`"'], ['A가', '"A가"*'], ['2차', '"2차"*'],
+  ];
+  for (const [q, expected] of expressions) {
+    const actual = compileFtsLiteralQuery(q);
+    if (actual !== expected) mismatches.push({ q, actual, expected });
   }
   assert.deepEqual(mismatches, []);
   for (const q of ['이', '한', '전', '사', '가', '수', '것', '가.']) {
