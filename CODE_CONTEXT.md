@@ -430,8 +430,9 @@ lives on the inode and SQLite deletes both files when the last connection closes
 set once. The keeper tick calls `walTick()` first: `-wal` inode changed or missing → `reopenDb()`
 after active users finish. Tool and checkpoint IOERR take the same route. Stop
 admitting new work until that handle is drained. Only a single caller on the
-same device and inode, on the idempotence list and below the storm threshold,
-may replay once. Recovery uses the existing backoff and fatal limit. See
+same device and inode (size and mtime fallback on Windows or inode zero), on the idempotence list and below the storm threshold,
+may replay once. Recovery applies backoff and the fatal count to background attempts.
+Explicit calls can retry an unavailable file immediately without advancing the count. See
 `test/wal-sidecar-guard.test.mjs` and `test/db-reopen-race.test.mjs`.
 
 **Database lifetime.** Direct `initialize()` still prepares the database.
@@ -441,7 +442,8 @@ EOF drain. `checkDbOpen` runs before each actual open, using a separate process
 for external file checks. A normal idle close waits for maintenance, a successful
 checkpoint and an empty WAL. Suspend scheduling while closed. Reuse the
 coordinator and its coverage only on a matching device, inode, size and mtime
-in nanoseconds. On change, rerun migrations, profile selection and reconciliation
+in nanoseconds and an empty WAL before and after opening. Windows and inode-zero
+volumes compare only size and mtime. On change, rerun migrations, profile selection and reconciliation
 before admitting the first search. Keep the encoding and model gate for the
 whole process. `test/db-lazy-open.test.mjs`, `test/db-open-check.test.mjs`,
 `test/db-idle-close.test.mjs`. A close is not proof of remote arrival, and an

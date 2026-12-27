@@ -162,8 +162,10 @@ The first valid tool call prepares the schema, profile and vector state. A prepa
 failure now reaches the caller as a tool error. Concurrent callers share that attempt.
 After an idle close, the same session can use the database again without reloading
 the model. A missing database on reopen is an error. A change in device, inode,
-size or modification time triggers full preparation. Replacing contents while
-preserving all four attributes can go undetected. Use one machine at a time and
+size or modification time triggers full preparation. On Windows or when the
+inode is zero, only size and modification time are used. A nonempty WAL
+also forces full preparation. Replacing contents while
+preserving the compared attributes can go undetected. Use one machine at a time and
 confirm synchronization before switching. An idle close cannot prevent a swap
 during an active request or repair a mismatched WAL.
 
@@ -172,7 +174,7 @@ For example, a launcher can set `RAG_MEMORY_DB_OPEN_CHECK` to
 you trust. It receives no stdin and must leave stdout empty. Exit 0 allows the open,
 1 refuses it, and other codes signal a failed check. Write a short reason to stderr
 (one line, at most 1024 UTF-8 bytes). Output above 4096 bytes on either stream,
-a timeout of 10 seconds or an invalid command prevents the open. The caller can
+a timeout of 20 seconds or an invalid command prevents the open. The caller can
 retry after correcting the cause. With no command set, the engine skips the
 external check. Older engines ignore these options.
 

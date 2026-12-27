@@ -462,9 +462,14 @@ export function parseDbIdleMs(raw?: string): number {
   return 5000;
 }
 
-// A change to any of these invalidates all DB-derived state. Never assume inode 0 is unique.
+// DriveFS may report zero or a different file index on each Windows open.
+// Match the launcher's fallback: equal size and nanosecond mtime are a hint only.
+function reliableInode(st: import('node:fs').BigIntStats): boolean {
+  return process.platform !== 'win32' && st.ino !== 0n;
+}
 function databaseKey(st?: import('node:fs').BigIntStats): string | null {
-  return st?.ino ? [st.dev, st.ino, st.size, st.mtimeNs].join(':') : null;
+  if (!st) return null;
+  return reliableInode(st) ? [st.dev, st.ino, st.size, st.mtimeNs].join(':') : [st.size, st.mtimeNs].join(':');
 }
 
 type InitOptions = { skipModel?: boolean; gate?: EmbeddingGate; __testForceFkOff?: boolean };
@@ -518,6 +523,7 @@ export class RAGKnowledgeGraphManager {
   private idleKey: string | null = null;
   private requireExisting = false;
   private openIdentity = '';
+  private replayIdentity: string | null = null;
 
   private async openSession(forceFkOff = false) {
     this.requireExisting ||= !!fsSync.statSync(DB_FILE_PATH, {throwIfNoEntry:false});
@@ -525,13 +531,17 @@ export class RAGKnowledgeGraphManager {
     if (this.shuttingDown) throw new Error("Server shutting down");
     const st = fsSync.statSync(DB_FILE_PATH, {bigint:true, throwIfNoEntry:false});
     if (this.requireExisting && !st) throw new Error('db_missing: existing database unavailable');
+    // A peer can commit entirely into WAL without touching the main file.
+    const walEmpty = () => !fsSync.statSync(DB_FILE_PATH + '-wal', {throwIfNoEntry:false})?.size;
+    const canResume = this.idleKey !== null && walEmpty();
     const db = this.openConnection(this.requireExisting || !!st);
     this.requireExisting = true;
     const live = fsSync.statSync(DB_FILE_PATH, {bigint:true});
-    this.openIdentity = live.ino ? live.dev + ':' + live.ino : '';
+    this.openIdentity = reliableInode(live) ? live.dev + ':' + live.ino : '';
+    this.replayIdentity = this.openIdentity || databaseKey(live);
     await this.enableWalAtStartup(db);
     this.configureConnection(db, forceFkOff);
-    const resume = this.idleKey && this.idleKey === databaseKey(st) &&
+    const resume = canResume && walEmpty() && this.idleKey === databaseKey(st) &&
       this.idleKey === databaseKey(fsSync.statSync(DB_FILE_PATH, { bigint:true }));
     this.idleKey = null;
     if (resume && this.coordinator) {
@@ -601,13 +611,17 @@ export class RAGKnowledgeGraphManager {
       if (this.recovering) {
         if (!await this.recovering) throw this.lastOpenError;
       } else if (this.dbDown) {
-        if (!await this.retryOpen()) throw this.lastOpenError;
+        // A user can have restored the file since the last failed background attempt.
+        if (!await this.recover(this.dbDown.reason, true)) throw this.lastOpenError;
       } else if (this.opening || !this.db) await this.ensureDbOpen();
       if (this.shuttingDown) throw new Error('Server shutting down');
       return await this.runWithIoRecovery(name, fn);
     } finally {
       this.activeRequests--;
       if (this.db && !this.shuttingDown) {
+        // Advertise local work before the caller can start a second CLI. The
+        // checkpoint stays off the response path, including when a reader pins WAL.
+        this.noteWrites();
         this.noteActivity();
         if (!this.activeRequests) this.armDbIdle();
       }
@@ -676,6 +690,7 @@ export class RAGKnowledgeGraphManager {
     // Write-sequence baseline for THIS connection (see noteWrites). A fresh connection starts
     // its own total_changes() count, so the baseline is reset on every open; the announced
     // sequence itself never goes back.
+    this.pendingSignal = false;
     this.tcBase = this.totalChanges();
   }
 
@@ -768,11 +783,21 @@ export class RAGKnowledgeGraphManager {
     return Number(this.db.prepare('select total_changes()').pluck().get());
   }
 
+  private pendingSignal = false;
   noteWrites(): void {
     try {
       if (!this.db || this.db.inTransaction) return;
       const tc = this.totalChanges();
       if (tc <= this.tcBase) return;
+      // With no stable inode the proxy must bind the sequence to the *folded*
+      // size/mtime. A pending hint can only delay a check, never publish a file.
+      if (!this.openIdentity && !this.shuttingDown &&
+          fsSync.statSync(DB_FILE_PATH + '-wal', {throwIfNoEntry:false})?.size) {
+        if (!this.pendingSignal) fsSync.writeSync(2, '[rag-memory] write-pending\n');
+        this.pendingSignal = true;
+        return;
+      }
+      this.pendingSignal = false;
       this.tcBase = tc;
       this.lastWriteAt = Date.now();
       this.writeSeq += 1;
@@ -1284,9 +1309,9 @@ export class RAGKnowledgeGraphManager {
   private recovering: Promise<boolean> | null = null;
   private lastOpenError: unknown;
 
-  private recover(reason: string): Promise<boolean> {
+  private recover(reason: string, explicit = false): Promise<boolean> {
     if (this.recovering) return this.recovering;
-    this.recovering = this.openAfterClose(reason).finally(() => { this.recovering = null; });
+    this.recovering = this.openAfterClose(reason, explicit).finally(() => { this.recovering = null; });
     return this.recovering;
   }
 
@@ -1313,13 +1338,14 @@ export class RAGKnowledgeGraphManager {
     this.noteWrites();
     try { old.pragma('busy_timeout = 0'); old.pragma('wal_checkpoint(TRUNCATE)'); }
     catch (e) { console.error('⚠️ checkpoint before recovery failed', e); }
+    if (this.pendingSignal) this.noteWrites();
     try { old.close(); } catch (e) { console.error('⚠️ close before recovery failed', e); }
     this.db = null;
     this.reopenTimes.push(Date.now());
     return this.recover(reason);
   }
 
-  private async openAfterClose(reason: string): Promise<boolean> {
+  private async openAfterClose(reason: string, explicit = false): Promise<boolean> {
     try {
       await this.ensureDbOpen();
     } catch (e) {
@@ -1328,6 +1354,7 @@ export class RAGKnowledgeGraphManager {
         this.dbDown = null;
         return false;
       }
+      if (explicit) return false; // Leave the keeper's retry deadline and fatal count intact.
       const tries = (this.dbDown?.tries ?? 0) + 1;
       const wait = Math.min(1000 * 2 ** (tries - 1), 60_000);
       this.dbDown = { reason, tries, nextAt: Date.now() + wait };
@@ -1362,7 +1389,7 @@ export class RAGKnowledgeGraphManager {
       if (this.recovering) await this.recovering;
     }
     if (!this.db || this.shuttingDown) throw this.lastOpenError ?? new Error('Database not available');
-    const original = this.openIdentity;
+    const original = this.replayIdentity;
     this.inFlight++;
     let retry = false;
     let failure: unknown;
@@ -1378,7 +1405,7 @@ export class RAGKnowledgeGraphManager {
       this.inFlight--;
       if (!this.inFlight && this.pendingReopen) await this.drainRecovery();
     }
-    if (!retry || !this.db || !original || this.openIdentity !== original || this.shuttingDown || this.pendingReopen) throw failure;
+    if (!retry || !this.db || !original || this.replayIdentity !== original || this.shuttingDown || this.pendingReopen) throw failure;
     this.inFlight++;
     try { return await fn(); }
     finally {
@@ -1419,9 +1446,12 @@ export class RAGKnowledgeGraphManager {
     if (!this.checkpointWal() || db !== this.db || db.inTransaction) return false;
     const wal = fsSync.statSync(DB_FILE_PATH + '-wal', { throwIfNoEntry:false });
     if (wal?.size) return false;
+    // A short idle timeout or an idle rebuild can beat the 200 ms checkpoint.
+    if (this.pendingSignal) this.noteWrites();
     const st = fsSync.statSync(DB_FILE_PATH, {bigint:true, throwIfNoEntry:false});
     // Never stamp the replacement file with the previous handle's cached state.
-    const key = st && this.openIdentity === st.dev + ':' + st.ino ? databaseKey(st) : null;
+    const key = st && (!reliableInode(st) || this.openIdentity === st.dev + ':' + st.ino)
+      ? databaseKey(st) : null;
     db.close();
     this.db = null;
     this.idleKey = key;

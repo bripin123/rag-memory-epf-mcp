@@ -26,11 +26,16 @@ export async function checkDbOpen(path: string, raw: string | undefined, signal:
   const env: NodeJS.ProcessEnv = { ...process.env, DB_FILE_PATH: path };
   delete env.RAG_MEMORY_DB_OPEN_CHECK;
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(command, [...args, path], { env, windowsHide: true, shell: false, stdio: ['ignore','pipe','pipe'] });
+    const launch = () => spawn(command, [...args, path], {
+      env, windowsHide: true, shell: false, stdio: ['ignore','pipe','pipe'],
+    });
+    let child: ReturnType<typeof launch>;
+    try { child = launch(); }
+    catch { reject(new DbOpenCheckError('check_failed', 'unable to start database check')); return; }
     let done = false;
     let stderr = Buffer.alloc(0);
     let out = 0;
-    const timer = setTimeout(() => finish('timeout'), 10000);
+    const timer = setTimeout(() => finish('timeout'), 20000);
     const abort = () => finish('aborted');
     function finish(code?: Failure) {
       if (done) return;

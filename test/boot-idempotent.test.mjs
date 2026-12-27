@@ -11,7 +11,7 @@
 // keeps that bump. No row changes, so total_changes() — and the write-seq signal — never see it.
 //
 // Cases: fresh DB -> exactly one profile row (existing behaviour kept) ·
-// boot again twice with no tool call -> same file sha256, same sqlite_sequence value ·
+// boot again twice with one read call -> same file sha256, same sqlite_sequence value ·
 // control: a boot that DOES write through a tool -> the sha256 changes (the comparison is not vacuous).
 // Zero network (embeddings off), temp DB only.
 import { spawn } from 'node:child_process';
@@ -80,6 +80,8 @@ async function session(dbPath, label, toolCalls = []) {
     const r = st.responses.find(x => x.id === callId);
     assert.ok(!r.error && r.result && !r.result.isError, `[${label}] ${name} failed: ${JSON.stringify(r).slice(0, 300)}`);
   }
+  assert.ok(toolCalls.length && st.responses.some(r => r.id === 10 && r.result && !r.result.isError),
+    label + ': no database request completed');
   await sleep(UP_MS);
   st.child.stdin.end();
   const timer = sleep(15_000).then(() => 'hang');
@@ -120,13 +122,13 @@ try {
   console.log('  OK: fresh DB -> one profile row, sequence 1');
 
   for (const label of ['second boot', 'third boot']) {
-    await session(dbPath, label);
+    await session(dbPath, label, [['getKnowledgeGraphStats', {}]]);
     const s = fileState(dbPath, label);
     assert.equal(s.rows, 1, `[${label}] profile rows ${s.rows}`);
     assert.equal(s.seq, s1.seq,
       `[${label}] sqlite_sequence for embedding_profiles moved ${s1.seq} -> ${s.seq} without a new row`);
-    assert.equal(s.sha, s1.sha, `[${label}] the DB file changed although no tool was called`);
-    console.log(`  OK: ${label}, no tool call -> same sha256, sequence still ${s.seq}`);
+    assert.equal(s.sha, s1.sha, `[${label}] the DB file changed after a read-only call`);
+    console.log(`  OK: ${label}, one read -> same sha256, sequence still ${s.seq}`);
   }
 
   await session(dbPath, 'writing boot', [
