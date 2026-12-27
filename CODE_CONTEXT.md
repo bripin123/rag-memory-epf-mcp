@@ -234,9 +234,10 @@ therefore describe the ~900-edge authored graph, not the ~66k-link bipartite one
 
 **FTS5 keeps Korean particles attached.** `unicode61 remove_diacritics` (migration 8) splits on
 whitespace, so `그래프가` and `그래프` are different tokens (measured: 6 vs 53 chunk hits; English
-control `graph` 227). The chunk query compiler quotes each term and adds a prefix wildcard
-for Hangul syllables. It also tries a prefix without one known ending when at least two
-codepoints remain. Keep entity FTS literal: extending the same rule to names lost a top-3
+control `graph` 227). For document FTS, normalize Hangul terms to NFC and strip edge
+punctuation before trying a known ending (including stacked particles). Require at least
+two remaining codepoints for a stem. Expand only multi-character forms ending in a
+Hangul syllable: a lone 이 or a stripped API must stay literal. Keep entity FTS literal: extending the same rule to names lost a top-3
 self-hit in a 1,126-name Korean fixture. See `test/korean-fts.test.mjs`.
 
 ### Adding a tool — all four edits are required

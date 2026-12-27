@@ -116,7 +116,9 @@ export function makeEmbedFn(model: (input: string, opts: any) => Promise<{ data:
 // unicode61 keeps particles attached. Prefer the longest known ending and
 // never guess a stem by truncating an arbitrary compound (e.g. 인증취소).
 const KOREAN_ENDINGS = [
-  '으로부터', '에서부터', '에게서', '이라는', '라는', '하는', '하고', '하면', '하여', '해서',
+  '으로부터', '에서부터', '에서는', '에서도', '에서만', '으로는', '으로도', '으로만',
+  '에게는', '에게도', '에게만', '까지는', '까지도', '부터는', '부터도',
+  '에게서', '이라는', '라는', '하는', '하고', '하면', '하여', '해서',
   '했던', '했다', '한다', '된다', '되는', '되면', '되어', '됐다', '에서', '에게', '으로',
   '까지', '부터', '처럼', '보다', '마다', '이나', '이며', '이고', '이란', '들은', '들을', '들이', '들의',
   '은', '는', '이', '가', '을', '를', '의', '에', '로', '와', '과', '도', '만', '한', '할', '함', '된', '될', '됨', '해', '돼',
@@ -127,12 +129,15 @@ export function compileFtsLiteralQuery(q: string, target: 'chunks' | 'entities' 
   if (!sanitized) return null;
   const terms = sanitized.split(/\s+/).filter(t => t.length > 0);
   if (terms.length === 0) return null;
-  return terms.flatMap(t => {
-    if (target === 'entities' || !/[가-힣]/.test(t)) return [`"${t}"`];
-    const forms = [`"${t}"*`];
-    const ending = KOREAN_ENDINGS.find(e => t.endsWith(e) && Array.from(t).length - e.length >= 2);
-    if (ending) forms.push(`"${t.slice(0, -ending.length)}"*`);
-    return forms;
+  // Avoid expanding a standalone syllable or the Latin/numeric tail of a
+  // mixed identifier. Keep non-Korean terms and entity queries byte-exact.
+  const literal = (s: string) => /.[가-힣]$/u.test(s) ? `"${s}"*` : `"${s}"`;
+  return terms.flatMap(raw => {
+    if (target === 'entities' || !/\p{Script=Hangul}/u.test(raw)) return [`"${raw}"`];
+    const term = raw.normalize('NFC').replace(/^\p{P}+|\p{P}+$/gu, '');
+    const length = Array.from(term).length;
+    const ending = KOREAN_ENDINGS.find(e => term.endsWith(e) && length - e.length >= 2);
+    return ending ? [literal(term), literal(term.slice(0, -ending.length))] : [literal(term)];
   }).join(' OR ');
 }
 
