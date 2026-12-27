@@ -197,6 +197,11 @@ lists are merged and the final list is cut to `limit`. So `hybridSearch(q, 30)` 
 depth change is not detected there). For comparisons fix the call `limit` and cut `k` from the returned list. This
 is documented behaviour, not a defect; no algorithm change.
 
+Optional `scope` resolves document IDs from the stored documents at query time.
+Pass the matching chunk rowids to vec0's IN filter and filter FTS before LIMIT.
+Recheck IDs and requested frontmatter fields before the final cut. A post-filter alone
+loses the 106th-ranked result in `test/search-scope.test.mjs`.
+
 `graphBoost` scores each entity linked to the candidate chunk: query-vector-matched or exact term
 match 0.3, substring 0.2, **any whitespace token of the entity name >= 3 chars occurring in the
 query 0.15**, plus 0.15 when connected to a vector-matched entity; geometric decay `0.5^i`, hard cap

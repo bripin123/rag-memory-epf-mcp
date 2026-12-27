@@ -87,6 +87,17 @@ Place this `.mcp.json` in each project folder with its own `DB_FILE_PATH`. Each 
 | `importGraph` | Import graph from JSON (merge or replace) | destructive |
 | `getKnowledgeGraphStats` | Knowledge base statistics | readOnly |
 
+To narrow `hybridSearch` to document chunks, pass e.g.
+`{"query":"전파하는","scope":{"documentIdPrefix":"wiki-","types":["wiki"],"createdSince":"2026-01-01"}}`.
+You can also specify `documentIds` (exact strings) and `createdUntil`. Filters intersect.
+Lists accept one or more alternatives. Prefixes are literal and case-sensitive.
+Date bounds include both endpoints (YYYY-MM-DD). The engine reads top-level
+single-line `type` and `created` values from a closed leading Markdown header at
+query time, falling back per field to `metadata.type` and `metadata.date`.
+`scope.missing_documents` counts documents within the ID filters lacking one
+or more required values, once per document. Coverage still describes the whole
+database. Scope narrows retrieval and provides no access control.
+
 ### Migration (3)
 | Tool | Description | Annotation |
 |------|------------|------------|

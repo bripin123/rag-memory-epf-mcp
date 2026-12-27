@@ -49,6 +49,7 @@ import { migrations } from './src/migrations/migrations.js';
 import { EmbeddingGate, GateNotReadyError, GateDisabledError, TerminalConfigError, resolveModelIdleMs } from './src/embeddingGate.js';
 import type { LoadedModel, EmbedPriority } from './src/embeddingGate.js';
 import { resolveModelCacheDir, preflightCacheDir, artifactKey, modelFilesPresent, ModelDownloadLock, handleLoaderFailure } from './src/modelCache.js';
+import { resolveSearchScope, type SearchScope } from './src/searchScope.js';
 import { BackfillCoordinator } from './src/backfillCoordinator.js';
 import { l2ToCosineSimilarity, legacyL2AsCosineScore } from './src/vecSimilarity.js';
 import { searchableVectorSql, writeVector, deleteVector, registerVecSlotFunctions, InvalidSlotError, slotSummary, rebuildVecTable, rebuildReason, DEFAULT_REBUILD_POLICY, VecSlotError } from './src/vecSlots.js';
@@ -4860,7 +4861,8 @@ export class RAGKnowledgeGraphManager {
   // re-orders the vector/FTS candidate pool, so useGraph:true is a legacy/experimental re-ranker
   // (backward compatibility, controlled evaluation), not a relationship-exploration path — that
   // contract is openNodes -> getNeighbors. The boost path itself is unchanged.
-  async hybridSearch(query: string, limit = 5, useGraph = false): Promise<{
+  async hybridSearch(query: string, limit = 5, useGraph = false, scope?: SearchScope): Promise<{
+    scope?: { missing_documents: number };
     results: EnhancedSearchResult[];
     search_mode: 'hybrid' | 'hybrid-partial' | 'fts-only';
     model_state: string;
@@ -4883,6 +4885,13 @@ export class RAGKnowledgeGraphManager {
     }
     let vectorDegraded = false;
     let primaryQueryEmbedding: Float32Array | null = null;
+
+    const selection = scope === undefined ? undefined : resolveSearchScope(this.db, scope);
+    const scopeFields = selection ? { scope: selection.info } : {};
+    const scopeParams = selection ? [selection.json] : [];
+    // vec0 accepts an IN constraint on its rowids before KNN. Supplying
+    // document IDs only on the outer join would lose lower-ranked hits.
+    const scopedDocuments = "chunk_type = 'document' AND document_id IN (SELECT value FROM json_each(?))";
 
     // Vector search helper
     const searchChunks = (embedding: Float32Array, k: number) => {
@@ -4908,8 +4917,9 @@ export class RAGKnowledgeGraphManager {
         LEFT JOIN documents d ON m.document_id = d.id
         WHERE c.embedding MATCH ?
           AND k = ?
+          ${selection ? `AND c.rowid IN (SELECT rowid FROM chunk_metadata WHERE ${scopedDocuments})` : ''}
         ORDER BY c.distance
-      `).all(Buffer.from(embedding.buffer), k) as Array<{
+      `).all(Buffer.from(embedding.buffer), k, ...scopeParams) as Array<{
         rowid: number;
         chunk_id: string;
         chunk_type: string;
@@ -4986,9 +4996,10 @@ export class RAGKnowledgeGraphManager {
           FROM chunks_fts
           JOIN chunk_metadata cm ON chunks_fts.rowid = cm.rowid
           WHERE chunks_fts MATCH ?
+          ${selection ? `AND ${scopedDocuments}` : ''}
           ORDER BY bm25(chunks_fts)
           LIMIT ?
-        `).all(ftsExpr, limit * 3) as Array<{
+        `).all(ftsExpr, ...scopeParams, limit * 3) as Array<{
           rowid: number;
           chunk_id: string;
           fts_score: number;
@@ -5065,6 +5076,7 @@ export class RAGKnowledgeGraphManager {
       const graphPctE = covE && covE.entity.total > 0 ? Math.round((covE.entity.embedded / covE.entity.total) * 100) : 100;
       return {
         results: [],
+        ...scopeFields,
         search_mode: vectorDegraded ? 'fts-only' : (chunkPctE < 100 ? 'hybrid-partial' : 'hybrid'),
         model_state: this.gate.status.state,
         coverage: { chunk_pct: chunkPctE, graph_coverage_pct: graphPctE },
@@ -5239,7 +5251,9 @@ export class RAGKnowledgeGraphManager {
     }
 
     // Sort by relevance and return top results
+    const allowed = selection?.recheck(enhancedResults);
     const finalResults = enhancedResults
+      .filter(r => !allowed || (r.chunk_type === 'document' && r.source_id !== undefined && allowed.has(r.source_id)))
       .sort((a, b) => b.relevance_score - a.relevance_score)
       .slice(0, limit);
 
@@ -5259,6 +5273,7 @@ export class RAGKnowledgeGraphManager {
     const search_mode = vectorDegraded ? 'fts-only' : (chunkPct < 100 ? 'hybrid-partial' : 'hybrid');
     return {
       results: finalResults,
+      ...scopeFields,
       search_mode,
       model_state: this.gate.status.state,
       coverage: { chunk_pct: chunkPct, graph_coverage_pct: graphPct },
@@ -6003,7 +6018,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
         const limit = typeof (validatedArgs as any).limit === 'number' ? (validatedArgs as any).limit : 5;
         // v5.3.0: graph is opt-in — only an explicit true enables the re-ranker (schema default false).
         const useGraph = (validatedArgs as any).useGraph === true;
-        return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.hybridSearch((validatedArgs as any).query as string, limit, useGraph), null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.hybridSearch((validatedArgs as any).query as string, limit, useGraph, (validatedArgs as any).scope), null, 2) }] };
       case "getDetailedContext":
         return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.getDetailedContext((validatedArgs as any).chunkId as string, (validatedArgs as any).includeSurrounding !== false), null, 2) }] };
       case "getKnowledgeGraphStats":
