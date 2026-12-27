@@ -455,6 +455,19 @@ function applyExcludePatterns(text: string, pattern?: string | string[]): string
 }
 
 // Enhanced RAG-enabled Knowledge Graph Manager
+export function parseDbIdleMs(raw?: string): number {
+  if (raw !== undefined) {
+    if (/^\d+$/.test(raw.trim()) && Number(raw) <= 2147483647) return Number(raw);
+    console.error('Invalid RAG_MEMORY_DB_IDLE_MS; using 5000 ms');
+  }
+  return 5000;
+}
+
+// A change to any of these invalidates all DB-derived state. Never assume inode 0 is unique.
+function databaseKey(st?: import('node:fs').BigIntStats): string | null {
+  return st?.ino ? [st.dev, st.ino, st.size, st.mtimeNs].join(':') : null;
+}
+
 type InitOptions = { skipModel?: boolean; gate?: EmbeddingGate; __testForceFkOff?: boolean };
 export class RAGKnowledgeGraphManager {
   private db: Database.Database | null = null;
@@ -504,6 +517,7 @@ export class RAGKnowledgeGraphManager {
     await this.openSession(opts.__testForceFkOff === true);
   }
 
+  private idleKey: string | null = null;
   private requireExisting = false;
   private openIdentity = '';
 
@@ -519,6 +533,14 @@ export class RAGKnowledgeGraphManager {
     this.openIdentity = live.ino ? live.dev + ':' + live.ino : '';
     await this.enableWalAtStartup(db);
     this.configureConnection(db, forceFkOff);
+    const resume = this.idleKey && this.idleKey === databaseKey(st) &&
+      this.idleKey === databaseKey(fsSync.statSync(DB_FILE_PATH, { bigint:true }));
+    this.idleKey = null;
+    if (resume && this.coordinator) {
+      this.guardSidecars();
+      this.coordinator.resumeScheduling();
+      return true;
+    }
     this.dictionaryCache = null;
     delete this.vectorSlotLast.chunks;
     delete this.vectorSlotLast.entity_embeddings;
@@ -531,6 +553,7 @@ export class RAGKnowledgeGraphManager {
     this.guardSidecars();
 
     this.coordinator = this.createCoordinator();
+    return false;
   }
 
   private createCoordinator(): BackfillCoordinator {
@@ -553,7 +576,7 @@ export class RAGKnowledgeGraphManager {
 
   private async prepareSession() {
     try {
-      await this.openSession();
+      if (await this.openSession()) return;
       if (this.shuttingDown) throw new Error('Server shutting down');
       printBanner({
         model: EMBEDDING_MODEL, revision: MODEL_REVISION, dtype: MODEL_DTYPE,
@@ -575,6 +598,7 @@ export class RAGKnowledgeGraphManager {
   }
 
   async dispatch<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    this.cancelDbIdle();
     this.activeRequests++;
     try {
       if (this.recovering) {
@@ -586,7 +610,10 @@ export class RAGKnowledgeGraphManager {
       return await this.runWithIoRecovery(name, fn);
     } finally {
       this.activeRequests--;
-      if (this.db && !this.shuttingDown) this.noteActivity();
+      if (this.db && !this.shuttingDown) {
+        this.noteActivity();
+        if (!this.activeRequests) this.armDbIdle();
+      }
     }
   }
 
@@ -690,10 +717,10 @@ export class RAGKnowledgeGraphManager {
   private static slotCheckMs = Number(process.env.RAG_MEMORY_SLOT_CHECK_MS ?? 600_000);
   private static slotQuietMs = Number(process.env.RAG_MEMORY_SLOT_QUIET_MS ?? 60_000);
 
-  maybeRebuildVectors(now = Date.now()): RebuildResult[] | null {
+  maybeRebuildVectors(now = Date.now(), beforeIdleClose = false): RebuildResult[] | null {
     if (!this.db || this.shuttingDown || this.inFlight > 0 || this.db.inTransaction) return null;
     if (this.coordinator?.busy) return null;
-    if (now - Math.max(this.lastActivityAt, this.lastWriteAt) < RAGKnowledgeGraphManager.slotQuietMs) return null;
+    if (!beforeIdleClose && now - Math.max(this.lastActivityAt, this.lastWriteAt) < RAGKnowledgeGraphManager.slotQuietMs) return null;
     // A repair request skips the 10-min wait once: only if it arrived after the last check (r3 M5 — otherwise
     // a busy / failed / over-cap attempt would be retried on every 1 s tick).
     const repair = this.coordinator?.repairRequested ?? false;
@@ -1107,6 +1134,7 @@ export class RAGKnowledgeGraphManager {
   // session construction at exit — risks an ugly abort message, never data
   // loss. Hanging forever is the alternative and is worse.
   async shutdownAll(): Promise<void> {
+    this.cancelDbIdle();
     this.openAbort.abort();
     this.shuttingDown = true;
     console.error('\n🧹 Cleaning up...');
@@ -1317,6 +1345,7 @@ export class RAGKnowledgeGraphManager {
     this.dbDown = null;
     this.lastOpenError = undefined;
     this.reopenCount++;
+    if (!this.activeRequests) this.armDbIdle();
     console.error(`🔁 db reopened (reason=${reason}, n=${this.reopenCount}, walsz-before=${this.lastWalSize})`);
     return true;
   }
@@ -1362,6 +1391,50 @@ export class RAGKnowledgeGraphManager {
   }
 
 
+  private readonly dbIdleMs = parseDbIdleMs(process.env.RAG_MEMORY_DB_IDLE_MS);
+  private idleTimer: NodeJS.Timeout | null = null;
+
+  private cancelDbIdle(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  private armDbIdle(ms = this.dbIdleMs): void {
+    this.cancelDbIdle();
+    if (!this.dbIdleMs || !this.db || this.shuttingDown) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      try { if (this.tryIdleClose()) return; }
+      catch (e) { console.error('⚠️ DB idle close deferred', e); }
+      // Never abandon a busy WAL. A peer may hold a read snapshot for several ticks.
+      if (!this.activeRequests) this.armDbIdle(1000);
+    }, ms);
+    this.idleTimer.unref();
+  }
+
+  private tryIdleClose(): boolean {
+    const db = this.db;
+    if (!db || this.shuttingDown || this.opening || this.recovering || this.pendingReopen ||
+        this.hasActiveTools || db.inTransaction || this.coordinator?.hasPendingWork) return false;
+    // A five-second close otherwise starves the sixty-second maintenance window.
+    this.maybeRebuildVectors(Date.now(), true);
+    if (this.coordinator?.hasPendingWork) return false;
+    this.noteWrites();
+    if (!this.checkpointWal() || db !== this.db || db.inTransaction) return false;
+    const wal = fsSync.statSync(DB_FILE_PATH + '-wal', { throwIfNoEntry:false });
+    if (wal?.size) return false;
+    const st = fsSync.statSync(DB_FILE_PATH, {bigint:true, throwIfNoEntry:false});
+    // Never stamp the replacement file with the previous handle's cached state.
+    const key = st && this.openIdentity === st.dev + ':' + st.ino ? databaseKey(st) : null;
+    db.close();
+    this.db = null;
+    this.idleKey = key;
+    this.coordinator?.pauseScheduling();
+    if (this.walSoon) clearTimeout(this.walSoon);
+    this.walSoon = null;
+    return true;
+  }
+
   private walTimer: NodeJS.Timeout | null = null;
   private walSoon: NodeJS.Timeout | null = null;
 
@@ -1371,7 +1444,7 @@ export class RAGKnowledgeGraphManager {
   startWalKeeper(tickMs = 1000) {
     if (this.walTimer) return;
     this.walTimer = setInterval(async () => {
-      if (this.opening || this.recovering) return;
+      if (this.opening || this.recovering || (!this.db && !this.dbDown)) return;
       try { await this.walTick(); } catch (e) { console.error(`⚠️ wal tick: ${(e as Error).message}`); }
       if (this.pendingReopen || this.opening || !this.db) return;
       try { this.maybeRebuildVectors(); } catch (e) { console.error(`⚠️ vec0 rebuild check: ${(e as Error).message}`); }
@@ -1384,11 +1457,15 @@ export class RAGKnowledgeGraphManager {
   noteActivity(delayMs = 200) {
     this.lastActivityAt = Date.now();
     if (this.walSoon) return;
-    this.walSoon = setTimeout(() => { this.walSoon = null; this.checkpointWal(); this.noteWrites(); }, delayMs);
+    this.walSoon = setTimeout(() => {
+      this.walSoon = null;
+      if (!this.opening && !this.recovering) { this.checkpointWal(); this.noteWrites(); }
+    }, delayMs);
     this.walSoon.unref();
   }
 
   cleanup() {
+    this.cancelDbIdle();
     this.openAbort.abort();
     this.shuttingDown = true;
     if (this.walTimer) { clearInterval(this.walTimer); this.walTimer = null; }

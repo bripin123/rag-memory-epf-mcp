@@ -72,6 +72,18 @@ export class BackfillCoordinator {
   private kickTimer: ReturnType<typeof setTimeout> | null = null;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private paused = false;
+  private deferredKick = false;
+  get hasPendingWork(): boolean { return this.busy || !!this.kickTimer; }
+
+  resumeScheduling(): void {
+    this.paused = false;
+    this.sweepStart();
+    if (this.deferredKick) {
+      this.deferredKick = false;
+      this.kick();
+    }
+  }
+
   pauseScheduling(): void {
     this.paused = true;
     if (this.kickTimer) clearTimeout(this.kickTimer);
@@ -435,7 +447,8 @@ export class BackfillCoordinator {
   // Debounced automatic-backfill trigger. No-op unless the shared barrier is
   // open; disabled mode never scans, never records failures (spec §3 N4).
   kick(): void {
-    if (this.paused || this.shuttingDown || this.deps.gateIsDisabled()) return;
+    if (this.paused) { this.deferredKick = true; return; }
+    if (this.shuttingDown || this.deps.gateIsDisabled()) return;
     if (!this.eligible) return;
     // A kick landing during a running scan must not be LOST (beta 4R M2): the
     // running scan works from a snapshot and may miss rows created after it —
