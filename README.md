@@ -146,12 +146,35 @@ storeDocument(id, content, metadata)
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DB_FILE_PATH` | `rag-memory.db` (server dir) | Path to project-local SQLite database. A **relative** path resolves against the server's working directory (since 6.3.0; before that it resolved against the package install directory, which under `npx` is the npm cache) |
+| `RAG_MEMORY_DB_IDLE_MS` | `5000` | After the last tool finishes, close only SQLite when background work, transactions and WAL frames have drained. `0` keeps an opened handle attached. This setting is independent of model unloading. |
+| `RAG_MEMORY_DB_OPEN_CHECK` | unset | Optional trusted local command as a JSON array of strings, starting with an absolute executable path. The engine appends the absolute database path as one argument before every open, without a shell. See below. |
 | `RAG_MEMORY_MMAP_SIZE` | `0` | SQLite `mmap_size` in bytes. **Off by default since 6.3.0** — with mmap on, one writer + two readers on a Google Drive folder (Windows) produced `database disk image is malformed` reads; set e.g. `268435456` to restore the previous behaviour. The applied value is printed in the boot banner (`| mmap <n>`) |
 | `EMBEDDING_MODEL` | `Xenova/bge-m3` | HuggingFace model ID for embeddings |
-| `RAG_MEMORY_EMBEDDINGS` | `lazy` | Boot mode: `lazy` (connect instantly; the model enters memory when something needs it and leaves after `RAG_MEMORY_MODEL_IDLE_MS`), `eager` (wait for model + reconciliation and keep it resident, pre-3.6 behavior), `off` (never load the model — FTS5-only, zero download) |
+| `RAG_MEMORY_EMBEDDINGS` | `lazy` | Boot mode: `lazy` (connect instantly; the model enters memory when something needs it and leaves after `RAG_MEMORY_MODEL_IDLE_MS`), `eager` (start the model before connecting and keep it resident, reconcile on first database use), `off` (never load the model — FTS5-only, zero download) |
 | `RAG_MEMORY_MODEL_IDLE_MS` | `180000` | `lazy` only: unload the embedding model after this many ms without use. `0` keeps it resident |
 | `RAG_MEMORY_MODEL_CACHE_DIR` | OS user cache | Version-independent model cache location (see `docs/UPDATING.md`) |
 | `RAG_MEMORY_TRUST_LEGACY_VECTORS` | unset | Set `1` to grandfather pre-existing vectors under a **custom** `EMBEDDING_MODEL` (default model configs grandfather automatically) |
+
+### Opening a database
+
+Connecting, probing the protocol, pinging and listing tools leave SQLite closed.
+The first valid tool call prepares the schema, profile and vector state. A preparation
+failure now reaches the caller as a tool error. Concurrent callers share that attempt.
+After an idle close, the same session can use the database again without reloading
+the model. A missing database on reopen is an error. A change in device, inode,
+size or modification time triggers full preparation. Replacing contents while
+preserving all four attributes can go undetected. Use one machine at a time and
+confirm synchronization before switching. An idle close cannot prevent a swap
+during an active request or repair a mismatched WAL.
+
+For example, a launcher can set `RAG_MEMORY_DB_OPEN_CHECK` to
+`["/absolute/path/to/node","/absolute/path/to/check.cjs"]`. Use only a command
+you trust. It receives no stdin and must leave stdout empty. Exit 0 allows the open,
+1 refuses it, and other codes signal a failed check. Write a short reason to stderr
+(one line, at most 1024 UTF-8 bytes). Output above 4096 bytes on either stream,
+a timeout of 10 seconds or an invalid command prevents the open. The caller can
+retry after correcting the cause. With no command set, the engine skips the
+external check. Older engines ignore these options.
 
 ## Changelog
 

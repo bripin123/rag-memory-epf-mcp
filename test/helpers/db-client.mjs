@@ -44,4 +44,3 @@ export function value(reply) {
   assert.ok(reply.result && !reply.result.isError,JSON.stringify(reply).slice(0,500));
   return JSON.parse(reply.result.content[0].text);
 }
-

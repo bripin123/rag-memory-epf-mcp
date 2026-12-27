@@ -59,4 +59,3 @@ try {
   assert.equal(m.reopenCount,n+1);
   console.log('DB-REOPEN-RACE OK');
 } finally {cleanup()}
-

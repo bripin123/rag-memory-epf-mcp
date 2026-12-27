@@ -342,8 +342,7 @@ bad row produces.
 yields on `SQLITE_BUSY` or `SQLITE_BUSY_RECOVERY`. The 5 s budget governs scheduling
 a wait. Every scheduled wait gets one attempt, even if the timer wakes just past
 the deadline. Return that attempt's error if still busy. Other errors propagate
-immediately. `configureConnection` restores the normal 5 s busy timeout. Synchronous
-reopens retain the keeper's existing backoff.
+immediately. `configureConnection` restores the normal 5 s busy timeout. Recovery opens use the same WAL setup and retain the keeper backoff.
 
 **One pre-migration recovery point per applied batch.** A preliminary list and a
 private Online Backup copy can both go stale. `withMigrationBackup` prepares the copy
@@ -398,7 +397,7 @@ all platforms because its simulated fatal reopen resets the process exit code.
 The Windows graph parity fixture allows only a paired vector and final-score delta
 up to `3 * 2 ** -24` and still compares the full serialized result after alignment.
 
-**The WAL is empty whenever the engine is idle, and the engine keeps it that way itself.**
+**The keeper attempts to empty the WAL. A busy reader can delay that indefinitely.**
 `checkpointWal()` runs `wal_checkpoint(TRUNCATE)` when the `-wal` file has bytes in it; it is called
 from a 1 s unref'd tick (`startWalKeeper`), ~200 ms after every tool call (`noteActivity`),
 synchronously at the top of the shutdown handler, and in `cleanup()` before `close()`. Signals
@@ -429,15 +428,24 @@ restart. `lsof <path>` cannot see this — it matches the inode now at the path.
 fail-open) after `initialize()` and after every reopen, and records the `-wal` inode. The attribute
 lives on the inode and SQLite deletes both files when the last connection closes, so it cannot be
 set once. The keeper tick calls `walTick()` first: `-wal` inode changed or missing → `reopenDb()`
-(same settings via `openConnection()` and `configureConnection()`, migrations not rerun). An `SQLITE_IOERR*` from a
-checkpoint or a tool call also reopens; `runWithIoRecovery` retries a tool once only when it is in
-`IDEMPOTENT_TOOLS`, and not after 3 reopens in 10 s (an I/O error still reopens; the inode watch
-pauses 60 s instead). Calls hit by one swap share one reopen. A reopen that fails leaves `dbDown`
-and retries with backoff; the 10th failure calls `onFatal` (main()'s shutdown). A reconciliation cut
-by a reopen reruns itself (≤3). A reopen waits
-for running tool calls, and never runs while shutting down. Known limit: writes acknowledged ≤1 s
-before a swap can be lost if the old file is unreadable (one TRUNCATE on the old handle is tried
-first). `test/wal-sidecar-guard.test.mjs`.
+after active users finish. Tool and checkpoint IOERR take the same route. Stop
+admitting new work until that handle is drained. Only a single caller on the
+same device and inode, on the idempotence list and below the storm threshold,
+may replay once. Recovery uses the existing backoff and fatal limit. See
+`test/wal-sidecar-guard.test.mjs` and `test/db-reopen-race.test.mjs`.
+
+**Database lifetime.** Direct `initialize()` still prepares the database.
+The stdio server calls `prepareRuntime()` instead. Only validated tool calls
+enter `dispatch()`. Count waiters before awaiting a shared open, including for
+EOF drain. `checkDbOpen` runs before each actual open, using a separate process
+for external file checks. A normal idle close waits for maintenance, a successful
+checkpoint and an empty WAL. Suspend scheduling while closed. Reuse the
+coordinator and its coverage only on a matching device, inode, size and mtime
+in nanoseconds. On change, rerun migrations, profile selection and reconciliation
+before admitting the first search. Keep the encoding and model gate for the
+whole process. `test/db-lazy-open.test.mjs`, `test/db-open-check.test.mjs`,
+`test/db-idle-close.test.mjs`. A close is not proof of remote arrival, and an
+unreadable old file can still lose changes since its last successful checkpoint.
 
 **The embedding model is in memory only while it is used (`EmbeddingGate`, `specs/changes/model-on-demand`).** `embed()`
 on an idle gate loads and waits; `lazy` does not load at boot; `RAG_MEMORY_MODEL_IDLE_MS` unloads it. `coordinator.eligible`

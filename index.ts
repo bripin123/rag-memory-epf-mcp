@@ -27,7 +27,7 @@ import pagerank from 'graphology-metrics/centrality/pagerank.js';
 import modularity from 'graphology-metrics/graph/modularity.js';
 
 // Import our new structured tool system
-import { getAllMCPTools, validateToolArgs, getSystemInfo } from './src/tools/tool-registry.js';
+import { getAllMCPTools, validateToolArgs } from './src/tools/tool-registry.js';
 
 // Import migration system
 import { MigrationManager } from './src/migrations/migration-manager.js';
@@ -454,7 +454,6 @@ function applyExcludePatterns(text: string, pattern?: string | string[]): string
   return out;
 }
 
-// Enhanced RAG-enabled Knowledge Graph Manager
 export function parseDbIdleMs(raw?: string): number {
   if (raw !== undefined) {
     if (/^\d+$/.test(raw.trim()) && Number(raw) <= 2147483647) return Number(raw);
@@ -508,7 +507,6 @@ export class RAGKnowledgeGraphManager {
       idleMs: resolveModelIdleMs(process.env.RAG_MEMORY_MODEL_IDLE_MS),
       isModelCached: () => this.modelFilesOnDisk(),
     });
-
   }
 
   // Direct users still get a configured manager. Tests can inspect failed migrations.
@@ -571,7 +569,6 @@ export class RAGKnowledgeGraphManager {
       reembedEntity: async (entityId) => this.embedEntity(entityId, 'backfill'),
       reembedChunk: async (rowid) => this.reembedChunkByRowid(rowid),
     });
-
   }
 
   private async prepareSession() {
@@ -706,7 +703,7 @@ export class RAGKnowledgeGraphManager {
 
   // ---- vec-slot-reuse D1b: idle verified rebuild of the vec0 tables -------------------------------
   // Initial operating values (2_ s253 r2 Q3: starting values, not optima): look at most every 10 min,
-  // only after 60 s without a tool call or an own-connection write, never while a tool call, a backfill
+  // after 60 s quiet or before idle close, never while a tool call, a backfill
   // scan or a reconciliation is running. A repair request (validity-0 rows seen) skips the 10-min wait.
   // The saving threshold and the live-vector cap live in DEFAULT_REBUILD_POLICY (src/vecSlots.ts).
   private lastActivityAt = Date.now();
@@ -1389,7 +1386,6 @@ export class RAGKnowledgeGraphManager {
       if (!this.inFlight && this.pendingReopen) await this.drainRecovery();
     }
   }
-
 
   private readonly dbIdleMs = parseDbIdleMs(process.env.RAG_MEMORY_DB_IDLE_MS);
   private idleTimer: NodeJS.Timeout | null = null;

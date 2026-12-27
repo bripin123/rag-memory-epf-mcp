@@ -57,4 +57,3 @@ export async function checkDbOpen(path: string, raw: string | undefined, signal:
     child.once('close', code => finish(out ? 'check_failed' : code === 0 ? undefined : code === 1 ? 'refused' : 'check_failed'));
   });
 }
-

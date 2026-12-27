@@ -55,6 +55,8 @@ try {
   const coord=m.coordinator,gate=m.gate,snap=coord.coverage();
   assert.deepEqual(counts,[1,1,1,1,1]);
   await idle();
+  const firstCheck=m.lastSlotCheckAt;
+  assert(firstCheck > 0, 'slot inspection must run before early close');
   await sleep(150);
   assert.equal(m.db,null);
   for(let i=2;i<=4;i++){
@@ -67,6 +69,11 @@ try {
     console.log('same file counts',counts);
     await idle();
   }
+  assert.equal(m.lastSlotCheckAt,firstCheck,'no duplicate inspection');
+  await stats();
+  coord.requestRepair();
+  await idle();
+  assert(m.lastSlotCheckAt>firstCheck && !coord.repairRequested);
   const other=path+'.next';
   copyFileSync(path,other);
   const peer=new Database(other);
@@ -74,7 +81,7 @@ try {
   peer.close();
   renameSync(other,path);
   await Promise.all([stats(),stats()]);
-  assert.deepEqual(counts,[5,2,2,2,2]);
+  assert.deepEqual(counts,[6,2,2,2,2]);
   assert.equal(m.currentProfileId,77);
   assert.equal(m.coordinator.coverage().entity.total,1);
   assert.notEqual(m.coordinator,coord);
@@ -109,7 +116,10 @@ try {
     process.stdin.on('end',()=>{d.exec('COMMIT');d.close()}).resume();
   `,path],{stdio:['pipe','pipe','inherit']});
   const done=once(reader,'close');
-  await once(reader.stdout,'data');
+  await m.dispatch('readGraph',async()=>{
+    const result=await Promise.race([once(reader.stdout,'data'),done.then(()=>null)]);
+    assert(result,'reader exited without acquiring a snapshot');
+  });
   try {
     m.db.exec('INSERT INTO lab VALUES(2)');
     await sleep(280);
