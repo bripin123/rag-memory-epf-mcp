@@ -491,9 +491,7 @@ export class RAGKnowledgeGraphManager {
     this.currentProfileId = this.ensureCurrentProfile();
     // v14 (spec §7.2): 런타임이 기본 chunker 의 SSOT — 마이그레이션의 리터럴은 동결된
     // 역사이고, 기본값이 진화하면(c2 등) 이 upsert 가 부팅마다 현재값을 기록한다.
-    this.db!.prepare(`INSERT INTO server_meta (key, value) VALUES ('current_default_chunker', ?)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
-      .run(effectiveSignature(DEFAULT_MAX_TOKENS));
+    this.setMetaIfChanged(db, 'current_default_chunker', effectiveSignature(DEFAULT_MAX_TOKENS));
     // The writes above created the sidecars; mark them before a sync client can take them.
     this.guardSidecars();
 
@@ -696,6 +694,13 @@ export class RAGKnowledgeGraphManager {
     } catch { /* a dead handle is the reopen path's business; the next tick tries again */ }
   }
 
+  // Same-value UPDATEs increment total_changes and would claim a foreign file as our write.
+  private setMetaIfChanged(db: Database.Database, key: string, value: string): void {
+    db.prepare(`INSERT INTO server_meta(key,value) VALUES(?,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value
+      WHERE server_meta.value IS NOT excluded.value`).run(key, value);
+  }
+
   // Upsert the stored-vector compatibility profile (spec §6c layer 2) and record
   // retrieval config in server_meta (layer 3 — never a backfill trigger).
   private ensureCurrentProfile(): number {
@@ -716,14 +721,12 @@ export class RAGKnowledgeGraphManager {
         (model_id, revision, dtype, dims, pooling, normalize) VALUES (?,?,?,?,?,?)`).run(...profile);
       row = findProfile.get(...profile) as { id: number };
     }
-    this.db.prepare(`INSERT INTO server_meta(key,value) VALUES('current_profile_id',?)
-      ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(String(row.id));
+    this.setMetaIfChanged(this.db, 'current_profile_id', String(row.id));
     // query_prefix_version: diagnostic marker of the query-input convention of the engine that last INITIALISED
     // this DB — 1 = instruction prepended to queries (<= 6.3.2, and custom models now), 2 = raw queries (default
     // bge-m3 since search-fusion-rrf). It is written at init, not per query: it does not prove what the last query
     // used, which engines are attached, or vector compatibility. Nothing reads it for logic.
-    this.db.prepare(`INSERT INTO server_meta(key,value) VALUES('query_prefix_version',?)
-      ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(IS_DEFAULT_MODEL_CONFIG ? '2' : '1');
+    this.setMetaIfChanged(this.db, 'query_prefix_version', IS_DEFAULT_MODEL_CONFIG ? '2' : '1');
     return row.id;
   }
 

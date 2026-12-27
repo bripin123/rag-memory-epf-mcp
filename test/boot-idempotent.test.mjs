@@ -20,6 +20,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { probeExclusive } from './helpers/db-lock.mjs';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
@@ -108,6 +109,11 @@ const dir = mkdtempSync(join(tmpdir(), 'rag-bootidem-'));
 const dbPath = join(dir, 't.db');
 try {
   await session(dbPath, 'first boot');
+  const peer = new Database(dbPath);
+  peer.prepare('SELECT count(*) FROM sqlite_schema').get();
+  assert.equal(probeExclusive(dbPath), 'busy');
+  peer.close();
+  assert.equal(probeExclusive(dbPath), 'free');
   const s1 = fileState(dbPath, 'first boot');
   assert.equal(s1.rows, 1, `a fresh DB must get exactly one profile row — got ${s1.rows}`);
   assert.equal(s1.seq, 1, `a fresh DB must end its first boot at sqlite_sequence 1 — got ${s1.seq}`);

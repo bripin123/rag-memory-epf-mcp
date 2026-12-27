@@ -143,6 +143,21 @@ try {
     assertMonotonic(st, 'stdin EOF');
     console.log('  OK: write then stdin EOF -> write-seq advanced before exit');
   }
+  for (const changed of [false, true]) {
+    if (changed) {
+      const peer = new Database(dbPath);
+      peer.prepare("UPDATE server_meta SET value='old' WHERE key='query_prefix_version'").run();
+      peer.close();
+    }
+    st = startEngine(dbPath);
+    await handshake(st);
+    await call(st, 2, 'getKnowledgeGraphStats', {});
+    st.child.stdin.end();
+    await st.closed;
+    assert.equal(st.exited.code, 0);
+    if (changed) assert.ok(st.lastSeq() > 0, 'metadata repair must signal');
+    else assert.deepEqual(st.seqs(), [], 'second read-only open');
+  }
   console.log('WRITE-SEQ OK');
 } finally {
   // review r1 M5: a failed assertion must not leave the engine running on a deleted folder
