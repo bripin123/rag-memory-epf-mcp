@@ -117,7 +117,7 @@ the next start becomes a clean download owner.
 once active tool calls have finished and queued output has been written. An idle
 server exits immediately.
 
-## Unreleased (schema v14, unchanged): correct, retract and purge require `old_text`
+## v6.5.0 (schema v14, unchanged): correct, retract and purge require `old_text`
 
 **The way you call three tools changes.** No migration and no re-embedding, but every stored prompt or procedure that
 calls `correctObservation`, `retractObservation` or `purgeObservation` has to be updated together with the engine. This

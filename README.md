@@ -195,7 +195,7 @@ external check. Older engines ignore these options.
 
 ## Changelog
 
-### Unreleased
+### v6.5.0 (2026-12-31)
 
 - **Breaking: three calls need a new argument.** `correctObservation`, `retractObservation` and `purgeObservation` now require `old_text`, words from the line you mean. Stored prompts and procedures that call them have to change together with the engine: this version refuses the old calls, and older versions refuse `old_text`. The error for an old call says what to add.
 - **Why:** any valid `observation_id` used to be accepted. A correction meant for one line replaced the line before it, without an error, and the wrong line stayed active for five months.

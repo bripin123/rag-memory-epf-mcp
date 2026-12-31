@@ -49,6 +49,8 @@ better data", it is a patch.
 Bump major when a caller has to change something: a tool renamed or removed, an argument's meaning
 changed, a return field dropped, a migration a caller must run.
 
+6.5.0 makes `old_text` required in three tools, which this rule calls a major; the owner chose the number.
+
 ---
 
 ## 1. Architecture
