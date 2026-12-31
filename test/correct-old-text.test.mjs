@@ -109,10 +109,11 @@ test('same words under two dates: the date tells them apart', async () => {
   assert.deepEqual(active(name), ['[2026-01-01] done', '[2026-01-03] closed']);
 });
 
-test('blank, punctuation-only and date-only words identify nothing', async () => {
-  const { ids: [id] } = await entity('[2026-01-01] a line. With a dot');
-  for (const nothing of ['', ' \n\t', '.', '[2026-01-01]', '[2026-01-01] ']) await refused([id, nothing], /old_text/);
-  await refused([id, '2026-01-01'], /no active observation/i);      // the label is not part of the statement
+test('blank text, punctuation, numbers and dates identify nothing', async () => {
+  const { ids: [id] } = await entity('[2026-01-01] a line. With 1 dot');
+  for (const nothing of ['', ' \n\t', '.', '1', '2026-01-01', '[2026-01-01]', '[2026-01-01 note] ']) {
+    await refused([id, nothing], /old_text must contain words/);
+  }
 });
 
 test('a line that is nothing but its date label can still be corrected', async () => {
@@ -149,10 +150,30 @@ test('imported blank lines can be corrected', async () => {
   assert.deepEqual(active(name), [0, 1, 2, 3].map(i => `[2026-01-01] line ${i}`));
 });
 
-test('a line break inside a leading bracket is text, not a date label', async () => {
-  const { ids } = await imported('[2026-08-01] 대가: 색인 1회', '[2026-08-01 memo\n대가] 검증 2회');
-  await refused([ids[0], '대가'], /2 active observations/);
-  await correct(ids[1], 'memo 대가');
+test('words inside a leading bracket count, whatever separates them', async () => {
+  for (const gap of ['\n', '\r', '\u2028', '\u2029', ' ']) {
+    const { ids } = await imported('[2026-08-01] 대가: 색인 1회', `[2026-08-01 memo${gap}대가] 검증 2회`);
+    await refused([ids[0], '대가'], /2 active observations/);
+    await correct(ids[1], 'memo 대가');
+  }
+});
+
+test('whole_line prefers the line with exactly that text over one that differs only in spacing', async () => {
+  const { ids: [spaced, broken] } = await imported('같은 줄', '같은\n줄');
+  await refused([spaced, '같은\n줄', 'x', true], new RegExp(`It is in observation ${broken}`));
+  await correct(broken, '같은\n줄', 'x', true);
+  await correct(spaced, ' 같은  줄 ', 'y', true);                    // no exact line: spacing does not matter
+});
+
+test('whole_line is only the boolean true, also for a direct caller', async () => {
+  const { ids: [id] } = await entity('[2026-08-01] 색인', '[2026-08-01] 색인 둘');
+  for (const no of [false, 'false', 'true', 1]) await refused([id, '[2026-08-01] 색인', 'x', no], /2 active observations/);
+});
+
+test('whole_line with the id of another line never asks for more words', async () => {
+  const { ids } = await imported('같다', '같다', '다르다');
+  const message = await refused([ids[2], '같다', 'x', true], /2 other active observations/);
+  assert.doesNotMatch(message, /more words/);
 });
 
 test('Hangul form and line breaks do not decide the match', async () => {
@@ -177,6 +198,7 @@ test('an old caller can repair its call from the error alone', async () => {
     await c.init();
     const listed = (await c.ask('tools/list')).result.tools.find(t => t.name === 'correctObservation');
     assert.ok(listed.inputSchema.required.includes('old_text'));
+    assert.match(listed.inputSchema.properties.whole_line.description, /entire line/);
     const [made] = value(await c.call('createEntities', { entities: [{ name: 'Old', entityType: 'CONCEPT', observations: ['port 80'] }] }));
     const old = { observation_id: made.observation_ids[0], content: 'port 81', change_kind: 'correction', reason: 'typo' };
     const history = async () => value(await c.call('getObservationHistory', { entity_name: 'Old' }));

@@ -53,7 +53,7 @@ Place this `.mcp.json` in each project folder with its own `DB_FILE_PATH`. Each 
 ### Observation Lifecycle (7)
 | Tool | Description | Annotation |
 |------|------------|------------|
-| `correctObservation` | Supersede a revision with corrected text, keeping the old one. `old_text` must match only that line | |
+| `correctObservation` | Supersede a revision with corrected text, keeping the old one. `old_text` must match only that line, or be its whole text with `whole_line` | |
 | `retractObservation` | `active` → `retracted` (hidden from search, kept in history) | |
 | `restoreObservation` | `retracted` → `active` | |
 | `approveObservation` | `provisional` → `active` | |
@@ -197,7 +197,7 @@ external check. Older engines ignore these options.
 
 ### Unreleased
 
-- **Breaking:** `correctObservation` requires `old_text`, words from the observation you mean to replace. The correction is refused, and nothing changes, when the observation named by `observation_id` does not contain them or when another active observation of the same entity contains them too. Before this, any valid id was accepted: a correction meant for one line replaced the line before it, without an error, and the wrong line stayed active for five months.
+- **Breaking:** `correctObservation` requires `old_text`, words from the observation you mean to replace. The correction is refused, and nothing changes, when the observation named by `observation_id` does not contain them or, unless `whole_line` is true, when another active observation of the same entity contains them too. Before this, any valid id was accepted: a correction meant for one line replaced the line before it, without an error, and the wrong line stayed active for five months.
 - A call without `old_text` gets an error that says what to add. Unicode form (NFC/NFD), line breaks and repeated spaces do not affect the match. A line identical to another, or contained in a longer one, is corrected by passing its whole text and `whole_line: true`.
 - **Added:** the reply has `replaced`, the id and full text of the old line, next to the new `observation_id`.
 - Database schema remains v14 and the tool count stays at 38. See [updating](docs/UPDATING.md).

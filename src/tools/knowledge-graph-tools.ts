@@ -697,8 +697,8 @@ this supersedes the old revision so both the mistake and the fix stay retrievabl
 - (!important!) **old_text proves that observation_id is the line you mean.** Write words you know from the
   statement you want to fix. Do not copy them from whatever row a lookup returned: if that row is the wrong
   one, the check passes and the wrong line is replaced
-- (!important!) The call is refused, and nothing changes, when that line does not contain old_text or when another
-  active observation of the entity contains it too. Then use more words
+- (!important!) The call is refused, and nothing changes, when that line does not contain old_text or,
+  unless whole_line is true, when another active observation of the entity contains it too. Then use more words
 - (!important!) A line that cannot be quoted at greater length (identical to another line, contained in a longer one, or
   blank) needs its whole text including the leading [date] in old_text, and whole_line: true
 - (!important!) Ordinary search returns only the new text; the old text is reachable through getObservationHistory
@@ -736,7 +736,7 @@ export const correctObservationTool: ToolDefinition = {
       type: 'object',
       properties: {
         observation_id: { type: 'string', description: 'The active revision to correct' },
-        old_text: { type: 'string', description: 'Words from the line being replaced, found in no other active line' },
+        old_text: { type: 'string', description: 'Words from the line being replaced, found in no other active line (or its entire text with whole_line)' },
         whole_line: { type: 'boolean', description: 'true = old_text is the entire line, not a part of it' },
         content: { type: 'string', description: 'The corrected text' },
         change_kind: { type: 'string', description: "'correction' or 'world_change'" },
@@ -749,9 +749,10 @@ export const correctObservationTool: ToolDefinition = {
   schema: {
     observation_id: z.string().describe('The active observation revision to correct'),
     old_text: z.string({ required_error: OLD_TEXT_REQUIRED, invalid_type_error: OLD_TEXT_REQUIRED })
-      .describe('Words from the line you mean to replace, enough to match only that line of the entity'),
-    whole_line: z.boolean().optional()
-      .describe('true = old_text is the entire line including its [date]. Needed only when the line has no words of its own'),
+      .describe('Words from the line you mean to replace, enough to match only that line of the entity, or its entire text with whole_line'),
+    whole_line: z.boolean()
+      .describe('true = old_text is the entire line including its [date]. Needed only when the line has no words of its own')
+      .optional(),
     content: z.string().describe('The corrected observation text'),
     change_kind: z.enum(['correction', 'world_change']).optional()
       .describe("'correction' = it was wrong; 'world_change' = it stopped being true. Default 'correction'"),

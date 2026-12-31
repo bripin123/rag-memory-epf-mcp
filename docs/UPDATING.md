@@ -128,13 +128,13 @@ update every stored prompt or procedure that calls `correctObservation`.
 
 - `old_text` is a piece of the line you mean to replace. Write it from the statement you want to fix, not by copying
   the row a lookup returned. If the lookup returned the wrong row, its own text always passes the check.
-- The call is refused, and nothing changes, when that line does not contain `old_text` or when another active observation
-  of the entity contains it too. Use more words.
+- The call is refused, and nothing changes, when that line does not contain `old_text` or, unless `whole_line` is true, when
+  another active observation of the entity contains it too. Use more words.
 - If the line has no words of its own (it is identical to another line, contained in a longer one, or blank), pass its whole
   text including the leading `[date]` and add `"whole_line": true`. Between identical lines, `observation_id` decides.
-- The leading `[date]` label is compared only when `old_text` starts with one. The label alone is not enough.
+- `old_text` needs at least one letter. Punctuation, numbers or the `[date]` label alone are refused without `whole_line`.
 - The reply is `{observation_id, replaced: {observation_id, content}}`. `replaced` is the old line. If it is not the one
-  you meant, correct the new `observation_id` back to that text.
+  you meant, correct the new `observation_id` back to that text. Text without a leading `[date]` gets today's.
 - A call without `old_text` fails with an error that explains the argument. An older engine rejects `old_text` as an
   unknown argument, so procedures and engine have to change together.
 

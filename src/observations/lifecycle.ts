@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { parseDatePrefix, stripDatePrefix } from './date-prefix.js';
+import { stripDatePrefix } from './date-prefix.js';
 
 export type ObsStatus = 'active' | 'superseded' | 'retracted' | 'provisional';
 export type ObsEvent = 'add' | 'correct' | 'retract' | 'restore' | 'approve' | 'decline' | 'import';
@@ -97,22 +97,22 @@ const words = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim();
 // 호출자가 whole_line 으로 「그 줄은 이 글이 전부」라고 밝혀야 고친다.
 function assertMeantLine(db: Database.Database, target: { observation_id: string; entity_id: string },
                          oldText: string, wholeLine: boolean): void {
-  const given = words(oldText);
-  // 날짜 머리말은 원문에서 가른다. 줄바꿈을 공백으로 바꾼 뒤에 가르면 본문이 머리말로 읽힐 수 있다.
-  const withoutDate = (s: string) => words(stripDatePrefix(s));
-  const dated = parseDatePrefix(oldText.trim()) !== null;
-  if (!wholeLine && !/[\p{L}\p{N}]/u.test(withoutDate(oldText.trim()))) {
-    throw new Error('old_text must contain words of the observation itself: blank text, punctuation or the [date] ' +
-      'label alone does not identify it. Nothing was changed. If the line you mean has nothing else, pass its whole ' +
-      'text and whole_line: true.');
+  // 글자(letter)가 하나도 없으면 어느 줄인지 말해 주지 않는다. 날짜 머리말은 엔진이 붙인 표시라서 치지 않는다.
+  if (!wholeLine && !/\p{L}/u.test(stripDatePrefix(oldText.trim()))) {
+    throw new Error('old_text must contain words of the observation itself: blank text, punctuation, numbers or the ' +
+      '[date] label alone do not identify it. Nothing was changed. If the line you mean has nothing else, pass its ' +
+      'whole text and whole_line: true.');
   }
 
   const rows = db.prepare(`SELECT observation_id, content FROM entity_observations
                            WHERE entity_id = ? AND status = 'active'`).all(target.entity_id) as
     Array<{ observation_id: string; content: string }>;
-  // 머리말은 엔진이 붙인 표시라서, 호출자가 머리말까지 적었을 때만 견준다.
-  const matches = rows.filter(({ content }) => wholeLine ? words(content) === given
-    : (dated ? words(content) : withoutDate(content)).includes(given)).map(r => r.observation_id);
+  const given = words(oldText);
+  // 견주는 대상은 머리말까지 포함한 줄 전체다. 머리말을 떼고 견주면 거기 적힌 말이 겹쳐도 못 본다.
+  let found = rows.filter(({ content }) => wholeLine ? words(content) === given : words(content).includes(given));
+  // 공백만 다른 두 줄이 있으면 글자까지 같은 쪽이 호출자가 뜻한 줄이다.
+  if (wholeLine && found.some(r => r.content === oldText)) found = found.filter(r => r.content === oldText);
+  const matches = found.map(r => r.observation_id);
 
   if (!matches.includes(target.observation_id)) {
     const where = matches.length === 0
@@ -120,7 +120,9 @@ function assertMeantLine(db: Database.Database, target: { observation_id: string
         'and check that it is the one you mean before you call again.'
       : matches.length === 1
         ? `It is in observation ${matches[0]}. If that is the one you mean, call again with that observation_id.`
-        : `It is in ${matches.length} other active observations. Use more words from the one you mean to find its observation_id.`;
+        : `It is in ${matches.length} other active observations. ` +
+          (wholeLine ? 'Call again with the observation_id of the one you mean.'
+            : 'Use more words from the one you mean to find its observation_id.');
     throw new Error(`old_text is not ${wholeLine ? 'the whole text (including its leading [date]) of' : 'in'} observation ` +
       `${target.observation_id}. Nothing was changed. ${where}`);
   }
@@ -149,7 +151,7 @@ export function correctRevision(db: Database.Database, a: {
   if (!cur) throw new Error(`observation ${a.observationId} not found`);
   if (cur.status !== 'active')
     throw new Error(`cannot correct an observation in status '${cur.status}' — only 'active' (spec §4.4)`);
-  assertMeantLine(db, cur, a.oldText, a.wholeLine ?? false);
+  assertMeantLine(db, cur, a.oldText, a.wholeLine === true);
 
   const newId = randomUUID();
   // ① 구 행을 먼저 superseded 로. active-per-root 부분 UNIQUE 때문에 순서가 계약이다.
