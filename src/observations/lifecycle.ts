@@ -118,26 +118,30 @@ export function assertMeantLine(db: Database.Database, target: { observation_id:
   const given = oldText.normalize('NFC');
   // 견주는 대상은 날짜 머리말까지 포함한 줄 전체다. 머리말을 떼고 견주면 거기 적힌 말이 겹쳐도 못 본다.
   // 공백 차이는 봐주지 않는다. 봐주면 뜻한 줄이 이미 고쳐져 없을 때 공백만 다른 옆줄이 통과한다.
-  const matches = rows.filter(({ content }) => wholeLine ? content === oldText : content.normalize('NFC').includes(given))
-    .map(r => r.observation_id);
+  //
+  // matches = 통과할 수 있는 줄. shared = 말이 겹치는 줄의 수로, 적힌 그대로만 맞는 줄도 센다(getObservationHistory 의
+  // contains 가 찾는 줄을 빠뜨리지 않는다). 그런 줄은 통과시키지 않는다: 풀어 쓴 자모끼리는 「대가」가 「대각선」의 앞부분과 맞는다.
+  const matches: string[] = [];
+  let shared = 0;
+  for (const { observation_id, content } of rows) {
+    const match = wholeLine ? content === oldText : content.normalize('NFC').includes(given);
+    if (match) matches.push(observation_id);
+    if (match || (!wholeLine && content.includes(oldText))) shared++;
+  }
 
   if (!matches.includes(target.observation_id)) {
     const where = matches.length === 0
       ? `No ${kind} of this entity matches. Read the line with getObservationHistory({observation_id}) ` +
         'and check that it is the one you mean before you call again.'
-      : matches.length === 1
+      : shared === 1
         ? `It is in observation ${matches[0]}. If that is the one you mean, call again with that observation_id.`
-        : `It is in ${matches.length} other ${kind}s. ` +
+        : `It is in ${shared} ${kind}s. ` +
           (wholeLine ? 'Call again with the observation_id of the one you mean.'
             : 'Use more words from the one you mean to find its observation_id.');
     throw new Error(`old_text is not ${wholeLine ? 'exactly the whole text (with its leading [date], spacing and line breaks) of' : 'in'} observation ` +
       `${target.observation_id}. Nothing was changed. ${where}`);
   }
-  // 겹치는 줄을 셀 때는 적힌 그대로 맞는 줄도 센다 = getObservationHistory 의 contains 가 찾는 줄을 빠뜨리지 않는다.
-  // 통과 여부에는 쓰지 않는다: 풀어 쓴 자모끼리는 「대가」가 「대각선」의 앞부분과 맞는다.
-  const shared = wholeLine ? 1 : rows.filter(({ observation_id, content }) =>
-    matches.includes(observation_id) || content.includes(oldText)).length;
-  if (shared > 1) {
+  if (!wholeLine && shared > 1) {
     throw new Error(`old_text is in ${shared} ${kind}s of this entity, so it does not show which one ` +
       'you mean. Nothing was changed. Use more words from the one you mean. Only if that line says nothing more, pass its ' +
       'whole text including the leading [date] and whole_line: true.');

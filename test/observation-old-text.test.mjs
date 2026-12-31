@@ -180,7 +180,7 @@ test('whole_line is only the boolean true, also for a direct caller', async () =
 
 test('whole_line with the id of another line never asks for more words', async () => {
   const { ids } = await imported('같다', '같다', '다르다');
-  const message = await refused([ids[2], '같다', 'x', true], /2 other active observations/);
+  const message = await refused([ids[2], '같다', 'x', true], /in 2 active observations/);
   assert.doesNotMatch(message, /more words/);
 });
 
@@ -192,7 +192,10 @@ test('Hangul form does not decide the match', async () => {
   const { ids: [id] } = await entity('각도'.normalize('NFD'));
   for (const form of ['NFC', 'NFD']) await refused([id, '가'.normalize(form)], /no active observation/i);   // a syllable is not half of another one
   const { ids: [diagonal, price] } = await imported('대각선 방향'.normalize('NFD'), '대가 둘'.normalize('NFD'));
-  for (const act of [correct, retract, purge]) await refused([diagonal, '대가'.normalize('NFD')], new RegExp(`It is in observation ${price}`), act);
+  for (const act of [correct, retract, purge]) {
+    await refused([diagonal, '대가'.normalize('NFD')], /is not in observation .* in 2 (active observation|revision)s/, act);
+  }
+  await correct(price, '대가'.normalize('NFC'));
 });
 
 test('text or an id cut inside a character is refused', async () => {
@@ -216,6 +219,15 @@ test('every line that the contains filter finds is counted', async () => {
   assert.equal(found.matched_roots, 2);
   await refused([sale, 'Cafe'], /2 active observations/);
   await correct(sale, 'Cafe sale');
+});
+
+test('the count is the same whichever id is given, and a named observation accepts the call', async () => {
+  const { ids } = await imported('Cafe sale', 'Cafe\u0301 closes', 'Cafe extra', 'other');
+  for (const act of [correct, retract, purge]) for (const id of ids) await refused([id, 'Cafe'], /old_text is (not )?in .*\b3 (active observation|revision)s/, act);
+  const two = await imported('Cafe sale', 'Cafe\u0301 closes');
+  assert.ok(!(await refused([two.ids[1], 'Cafe'], /\b2 active observations/)).includes(two.ids[0]), 'it named a line that would refuse the same words');
+  const { ids: [plain, partial] } = await imported('other', '대각선'.normalize('NFD'));
+  assert.ok(!(await refused([plain, '대가'.normalize('NFD')], /No active observation/)).includes(partial));
 });
 
 test('a superseded id still gets the status error, and an unknown id its own', async () => {
