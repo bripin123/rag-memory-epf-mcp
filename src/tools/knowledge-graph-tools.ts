@@ -791,7 +791,9 @@ the events that changed it.
 - (!important!) The response is always \`{ roots: [...] }\` - one root per logical observation
 - (!important!) Each root holds its revisions in order (revision_no ascending), oldest first
 - (!important!) Use this to answer "was this ever different?" or "where did this come from?"
-- (!important!) Exactly one selector is required
+- (!important!) Exactly one selector (entity_name, observation_id or root_id) is required
+- (!important!) An entity with many observations returns a very large response. Add \`status\`, \`contains\` or \`limit\`
+  to get only the revisions you need; matched_roots then tells how many roots matched before the limit
 </importantNotes>
 
 <whenToUseThisTool>
@@ -799,17 +801,23 @@ the events that changed it.
 - When you need the provenance (which document or decision) behind an observation
 - Before trusting a surprising fact - check whether it was already retracted or superseded
 - When auditing what changed in an entity's knowledge over time
+- **To find the observation_id to correct or retract** - filter by status 'active' and a piece of its text
 </whenToUseThisTool>
 
 <parameters>
 - entity_name: All observations of this entity (string, optional)
 - observation_id: The root that this revision belongs to (string, optional)
 - root_id: One specific logical observation (string, optional)
+- status: Only revisions in this state: active, provisional, superseded or retracted (string, optional)
+- contains: Only revisions whose text contains exactly this, case-sensitive (non-empty string, optional)
+- limit: Only the N roots whose matching revision was recorded last (positive integer, optional). It counts roots, not
+  revisions: add status 'active' to get one revision per root
 </parameters>
 
 <examples>
 - {"entity_name": "claude-mem"}
 - {"observation_id": "…"}
+- Find the revision to correct: {"entity_name": "My Project", "status": "active", "contains": "Status:", "limit": 1}
 </examples>`;
 
 export const getObservationHistoryTool: ToolDefinition = {
@@ -821,6 +829,9 @@ export const getObservationHistoryTool: ToolDefinition = {
         entity_name: { type: 'string', description: 'All observations of this entity' },
         observation_id: { type: 'string', description: 'The root this revision belongs to' },
         root_id: { type: 'string', description: 'One specific logical observation' },
+        status: { type: 'string', description: 'Only revisions in this state' },
+        contains: { type: 'string', description: 'Only revisions whose text contains exactly this' },
+        limit: { type: 'number', description: 'Only the N roots recorded last' },
       },
       required: [],
     },
@@ -830,6 +841,12 @@ export const getObservationHistoryTool: ToolDefinition = {
     entity_name: z.string().optional().describe('All observations of this entity'),
     observation_id: z.string().optional().describe('The root that this revision belongs to'),
     root_id: z.string().optional().describe('One specific logical observation'),
+    status: z.enum(['active', 'provisional', 'superseded', 'retracted']).optional()
+      .describe('Only revisions in this state'),
+    contains: z.string().min(1).optional()
+      .describe('Only revisions whose text contains exactly this (case-sensitive)'),
+    limit: z.number().int().positive().optional()
+      .describe('Only the N roots whose matching revision was recorded last'),
   },
   annotations: { readOnlyHint: true },
 };

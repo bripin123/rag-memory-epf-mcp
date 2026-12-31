@@ -34,7 +34,7 @@ import { MigrationManager } from './src/migrations/migration-manager.js';
 import { rebuildProjection, deleteStaleKgChunks, deleteKgRelationshipChunks, deleteKgChunkRows, refreshKgRelationshipConfidence } from './src/observations/projection.js';
 import { addRevision, correctRevision, transitionStatus, linkSources,
          nextProjectionOrder, type SourceInput } from './src/observations/lifecycle.js';
-import { getObservationHistory, entityIdForName, assertEntityIdentity, resolveEntityId, assertIdentityText } from './src/observations/history.js';
+import { getObservationHistory, type HistorySelection, entityIdForName, assertEntityIdentity, resolveEntityId, assertIdentityText } from './src/observations/history.js';
 import { kgComparisonValue, captureKgEmbedInput, parseEvidenceMetadata, fingerprintFromMetadata, sha256Utf8,
          EVIDENCE_FORMAT, resolveEvidenceItem, EvidenceInputError, EvidenceCommitConflictError, resolveEvidenceStatus,
          collectEvidenceRowidsCitingObservations, collectEvidenceRowidsCitingDocument, collectEvidenceRowidsCitingOwnerEntity,
@@ -1930,7 +1930,7 @@ export class RAGKnowledgeGraphManager {
   }
 
   // spec §6.2: 과거 판본은 여기서만 나온다. 일반 검색은 active 만 반환한다.
-  async getObservationHistory(sel: { entity_name?: string; observation_id?: string; root_id?: string }) {
+  async getObservationHistory(sel: HistorySelection) {
     if (!this.db) throw new Error('Database not initialized');
     return getObservationHistory(this.db, sel);
   }
@@ -5973,6 +5973,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
           entity_name: (validatedArgs as any).entity_name,
           observation_id: (validatedArgs as any).observation_id,
           root_id: (validatedArgs as any).root_id,
+          status: (validatedArgs as any).status,
+          contains: (validatedArgs as any).contains,
+          limit: (validatedArgs as any).limit,
         }), null, 2) }] };
 
       case "deleteEntities":

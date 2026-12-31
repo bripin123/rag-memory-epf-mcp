@@ -73,6 +73,68 @@ async function freshManager() {
   console.log('  OK: getObservationHistory');
 }
 
+// --- 고르는 조건(status · contains · limit): 관찰이 많은 entity 에서 고칠 판본의 번호만 받는다 ---
+{
+  await mgr.createEntities([{ name: 'Many', entityType: 'CONCEPT',
+    observations: ['Status: one', 'note a', 'Status: two', 'note b', '100% Status_x'] }]);
+  const all = await mgr.getObservationHistory({ entity_name: 'Many' });
+  assert.deepEqual(Object.keys(all), ['roots'], 'no filter = the response is unchanged');
+  const idOf = text => all.roots.flatMap(r => r.revisions).find(v => v.content.endsWith(text)).observation_id;
+  await mgr.correctObservation(idOf('Status: one'), 'Status: one fixed', 'world_change', 'later');
+  await mgr.retractObservation(idOf('note b'), 'gone');
+  // 'Status: one' 은 배열에서 앞자리지만 고친 판본은 나중에 적혔다 = 자리 순서가 아니라 적힌 순서로 고르는지 가른다
+  const texts = h => h.roots.map(r => r.revisions.map(v => v.content.replace(/^\[[^\]]*\] /, '')));
+  const get = sel => mgr.getObservationHistory({ entity_name: 'Many', ...sel });
+
+  const status = await get({ status: 'active', contains: 'Status:' });
+  assert.deepEqual(texts(status), [['Status: one fixed'], ['Status: two']], 'only matching revisions, projection order');
+  assert.equal(status.matched_roots, 2);
+  const latest = await get({ status: 'active', contains: 'Status:', limit: 1 });
+  assert.deepEqual(texts(latest), [['Status: one fixed']], 'limit keeps the most recently recorded');
+  assert.equal(latest.matched_roots, 2, 'the caller can see that something was cut');
+  await mgr.correctObservation(latest.roots[0].revisions[0].observation_id, 'Status: one again', 'world_change', 'usable id');
+
+  assert.deepEqual(texts(await get({ status: 'retracted' })), [['note b']]);
+  assert.deepEqual(texts(await get({ status: 'superseded', contains: 'fixed' })), [['Status: one fixed']]);
+  assert.equal((await get({ limit: 2 })).roots.length, 2);
+  assert.deepEqual(texts(await get({ contains: '%' })), [['100% Status_x']], '% is a plain character');
+  assert.deepEqual(texts(await get({ contains: 'status:' })), [], 'case-sensitive');
+  assert.deepEqual(await get({ contains: 'no such text' }), { roots: [], matched_roots: 0 });
+
+  const rid = all.roots[0].root_id;
+  const old = await mgr.getObservationHistory({ root_id: rid, status: 'superseded' });
+  assert.deepEqual(texts(old), [['Status: one', 'Status: one fixed']], 'filters also work with root_id');
+  const last = (await mgr.getObservationHistory({ root_id: rid })).roots[0].revisions;
+  assert.equal(last.length, 3, 'the full history is still there without filters');
+
+  for (const bad of [{ limit: 0 }, { limit: 1.5 }, { limit: -1 }, { contains: '' }, { status: 'gone' }]) {
+    assert.throws(() => getObservationHistory(db, { entity_name: 'Many', ...bad }), /status|contains|limit/,
+      `must reject ${JSON.stringify(bad)}`);
+  }
+  assert.throws(() => getObservationHistory(db, { status: 'active' }), /requires one of/, 'a filter is not a selector');
+  const byId = await mgr.getObservationHistory({ observation_id: last[0].observation_id, status: 'active' });
+  assert.deepEqual(texts(byId), [['Status: one again']], 'filters also work with observation_id');
+
+  // 「최근」은 옮겨 담은 뒤에도, 시각 표기가 섞여도 같은 것이어야 한다(rowid · 글자 비교로 고르면 달라진다)
+  await mgr.createEntities([{ name: 'Tie', entityType: 'CONCEPT', observations: Array.from({ length: 20 }, (_, i) => `tie${i}`) },
+    { name: 'Zone', entityType: 'CONCEPT', observations: ['later', 'earlier', 'plain'] }]);
+  const dump = await mgr.exportGraph();
+  const stamp = { later: '2026-12-31T02:00:00Z', earlier: '2026-12-31T10:00:00+09:00', plain: '2026-12-31 01:30:00' };
+  dump.entity_observations = dump.entity_observations.map(o => {
+    if (o.entity_id === 'entity_tie') return { ...o, recorded_at: '2026-12-30T00:00:00.000Z' };
+    const word = Object.keys(stamp).find(w => o.entity_id === 'entity_zone' && o.content.endsWith(w));
+    return word ? { ...o, recorded_at: stamp[word] } : o;
+  }).reverse();
+  const { m: moved, d: movedDir } = await freshManager();
+  await moved.importGraph(dump);
+  const newest = async (name, limit) => texts(await moved.getObservationHistory({ entity_name: name, limit })).flat();
+  assert.deepEqual(await newest('Tie', 2), ['tie18', 'tie19'], 'same time = the later place in the array, also after an import');
+  assert.deepEqual(await newest('Zone', 1), ['later'], '10:00+09:00 is earlier than 02:00Z');
+  assert.deepEqual(await newest('Zone', 2), ['later', 'plain'], 'a time without a zone is read as UTC');
+  moved.db.close(); rmSync(movedDir, { recursive: true, force: true });
+  console.log('  OK: getObservationHistory filters');
+}
+
 // --- T16: lifecycle round-trip. 2판본 체인 + 복수 source/event + 역순 입력 ---
 {
   await mgr.createEntities([{ name: 'RT', entityType: 'CONCEPT', observations: ['rt-v1'] }]);

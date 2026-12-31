@@ -34,16 +34,20 @@ export function resolveEntityId(db: Database.Database, name: string): string {
 // spec §6.2: history 의 유일한 창구.
 // 응답은 항상 roots 배열이다 (entity_name 이면 N개, root_id/observation_id 면 1개).
 // 단일 객체로 두면 entity_name 선택자와 cardinality 가 모순된다.
-export function getObservationHistory(db: Database.Database, sel: {
+export const OBSERVATION_STATUSES = ['active', 'provisional', 'superseded', 'retracted'] as const;
+
+export interface HistorySelection {
   entity_name?: string; observation_id?: string; root_id?: string;
-}): { roots: any[] } {
+  status?: typeof OBSERVATION_STATUSES[number]; contains?: string; limit?: number;
+}
+
+export function getObservationHistory(db: Database.Database, sel: HistorySelection):
+  { roots: any[]; matched_roots?: number } {
   // Read identity and revisions from the same snapshot, even for direct callers.
   return db.transaction(() => readHistory(db, sel))();
 }
 
-function readHistory(db: Database.Database, sel: {
-  entity_name?: string; observation_id?: string; root_id?: string;
-}): { roots: any[] } {
+function readHistory(db: Database.Database, sel: HistorySelection): { roots: any[]; matched_roots?: number } {
   // 정확히 하나만 받는다. 우선순위를 조용히 적용하면 두 개를 넘긴 호출자가
   // *다른* 선택자의 답을 받고 그 사실을 모른다 — 실측으로 entity_name 이 유효한데
   // 존재하지 않는 root_id 가 이겨서 `{roots: []}` 가 나갔다(advisor beta 발견 4-2).
@@ -57,6 +61,15 @@ function readHistory(db: Database.Database, sel: {
       `getObservationHistory takes exactly one selector, got ${given.length} (${given.join(', ')}). ` +
       `Applying a precedence order would silently answer a different question than the one asked.`);
   }
+
+  if (sel.status !== undefined && !OBSERVATION_STATUSES.includes(sel.status)) {
+    throw new Error(`status must be one of: ${OBSERVATION_STATUSES.join(', ')}`);
+  }
+  if (sel.contains === '') throw new Error('contains must not be empty');
+  if (sel.limit !== undefined && !(Number.isInteger(sel.limit) && sel.limit > 0)) {
+    throw new Error('limit must be a positive integer');
+  }
+  const filtered = sel.status !== undefined || sel.contains !== undefined || sel.limit !== undefined;
 
   let rootIds: string[];
   if (sel.root_id) {
@@ -74,6 +87,32 @@ function readHistory(db: Database.Database, sel: {
     throw new Error('getObservationHistory requires one of: entity_name, observation_id, root_id');
   }
 
+  // 고르는 조건이 있으면 맞는 판본만 낸다. 관찰이 수백 개인 entity 에서 고칠 판본의 번호 하나를 얻으려고
+  // 이력 전체를 받지 않게 한다(그 응답이 커서 호출자들이 DB 를 직접 열었다).
+  let keep: Set<string> | undefined;
+  let matchedRoots = 0;
+  if (filtered) {
+    // 「최근」 = 실제 시각. 시각 표기(시간대)가 섞일 수 있어 글자로 비교하지 않는다. 같은 시각이면 내보내기·가져오기에도
+    // 그대로인 자리 번호로 정한다(rowid 는 가져올 때 새로 매겨진다).
+    const byRoot = db.prepare(`SELECT o.observation_id, r.projection_order AS place, o.revision_no AS rev,
+        COALESCE(julianday(o.recorded_at), 0) AS at
+      FROM entity_observations o JOIN observation_roots r ON r.root_id = o.root_id
+      WHERE o.root_id = ? AND (? IS NULL OR o.status = ?) AND (? IS NULL OR instr(o.content, ?) > 0)
+      ORDER BY at, rev`);
+    const status = sel.status ?? null, contains = sel.contains ?? null;
+    const matches = rootIds.map(rid => ({ rid,
+      revs: byRoot.all(rid, status, status, contains, contains) as Array<{ observation_id: string; place: number; rev: number; at: number }>,
+    })).filter(m => m.revs.length > 0);
+    matchedRoots = matches.length;
+    if (sel.limit !== undefined) {
+      const last = (m: typeof matches[number]) => m.revs[m.revs.length - 1];
+      matches.sort((a, b) => last(b).at - last(a).at || last(b).place - last(a).place);
+      matches.length = Math.min(matches.length, sel.limit);
+    }
+    rootIds = matches.map(m => m.rid);
+    keep = new Set(matches.flatMap(m => m.revs.map(r => r.observation_id)));
+  }
+
   const roots = rootIds.map(rid => {
     const root = db.prepare(`SELECT * FROM observation_roots WHERE root_id = ?`).get(rid) as any;
     if (!root) return null;
@@ -88,7 +127,7 @@ function readHistory(db: Database.Database, sel: {
       root_id: root.root_id,
       entity_id: root.entity_id,
       projection_order: root.projection_order,
-      revisions: revs.map(v => ({
+      revisions: revs.filter(v => !keep || keep.has(v.observation_id)).map(v => ({
         observation_id: v.observation_id,
         revision_no: v.revision_no,
         content: v.content,
@@ -106,5 +145,5 @@ function readHistory(db: Database.Database, sel: {
   }).filter(Boolean) as any[];
 
   roots.sort((a, b) => a.projection_order - b.projection_order);
-  return { roots };
+  return filtered ? { roots, matched_roots: matchedRoots } : { roots };
 }

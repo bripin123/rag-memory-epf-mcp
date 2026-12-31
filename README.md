@@ -525,6 +525,8 @@ the `active` revisions.
   `openNodes` / `searchNodes` / `readGraph` / `getNeighbors` without being destroyed.
 - **`getObservationHistory({entity_name | observation_id | root_id})` is the only history surface.**
   It always returns `{ roots: [...] }`, one root per logical observation, revisions oldest-first.
+  Optional `status`, `contains` and `limit` return only the matching revisions plus `matched_roots`,
+  e.g. to find the one `observation_id` to correct on an entity with hundreds of observations.
 - **State transitions are a table, not a guess**: `retract` / `restore` / `approve` / `decline`.
   `superseded` is terminal. Anything outside the table is rejected.
 - **Provenance**: `addObservations` and `createEntities` accept `sources: [{source_kind, source_ref, source_hash?}]`.
