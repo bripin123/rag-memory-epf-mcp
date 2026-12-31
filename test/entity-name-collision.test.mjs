@@ -224,7 +224,7 @@ try {
     replacement = snapshot();
     throw new Error('injected inference failure');
   };
-  await m.correctObservation(owner.observation_ids[0], 'corrected');
+  await m.correctObservation({ observation_id: owner.observation_ids[0], old_text: owner.observations[0], content: 'corrected' });
   assert.ok(snapshot() === replacement, 'failed inference deleted a replacement vector');
 
   // Interleave precisely after the observation commit, before embedding even starts.

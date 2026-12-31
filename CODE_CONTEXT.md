@@ -332,6 +332,12 @@ inside a transaction.
 **Re-embedding happens after the transaction, never inside it**, and only when the helper reported
 a change: `if (changed) await this.tryEmbedEntity(entityId, 'bulk')`.
 
+**A correction has to name its line twice.** `correctRevision` takes the observation id and `old_text`, and
+`assertMeantLine` (`src/observations/lifecycle.ts`) compares them inside the write transaction, before the first
+write. An id alone replaced the neighbouring line once (2026-08-01) and nothing failed. Its errors never print the text
+of the line the id points to: a caller that copies it back passes the check with the wrong line.
+See `test/correct-old-text.test.mjs`.
+
 **Dedup adds evidence, not revisions.** If the date-stripped content already exists as an `active`
 revision, do not insert; link the incoming sources to the existing `observation_id` and push `null`
 into the returned `observation_ids`. Build the lookup as `Map<bareContent, observation_id>` — do

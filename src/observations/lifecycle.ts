@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
+import { parseDatePrefix, stripDatePrefix } from './date-prefix.js';
 
 export type ObsStatus = 'active' | 'superseded' | 'retracted' | 'provisional';
 export type ObsEvent = 'add' | 'correct' | 'retract' | 'restore' | 'approve' | 'decline' | 'import';
@@ -78,24 +79,72 @@ export function addRevision(db: Database.Database, a: {
   return obsId;
 }
 
+export const OLD_TEXT_REQUIRED =
+  'old_text is required: words from the observation you mean to replace, such as the text you searched for. ' +
+  'Nothing was changed. The correction goes through only if observation_id points to an active observation ' +
+  'containing those words and no other active observation of the entity contains them. ' +
+  'Call again with {observation_id, old_text, content, change_kind, reason}.';
+
+// 유니코드 표기(NFC/NFD)와 줄바꿈·연속 공백만 다른 말은 같은 말로 본다.
+const words = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim();
+
+// 번호만으로는 호출자가 뜻한 줄인지 알 수 없다. 2026-08-01 에 바로 앞줄의 번호로 고친 것이 오류 없이 저장돼
+// 다섯 달 동안 드러나지 않았다. 그래서 고치려는 줄의 말을 함께 받아 번호와 맞춰 본다.
+// 오류에 번호가 가리키는 줄의 글을 싣지 않는다: 호출자가 그 글을 베껴 다시 부르면 이 확인이 뜻을 잃는다.
+function assertMeantLine(db: Database.Database, target: { observation_id: string; entity_id: string },
+                         oldText: string): void {
+  if (typeof oldText !== 'string') throw new Error(OLD_TEXT_REQUIRED);
+  const given = words(oldText);
+  const rows = (db.prepare(`SELECT observation_id, content FROM entity_observations
+                            WHERE entity_id = ? AND status = 'active'`).all(target.entity_id) as
+    Array<{ observation_id: string; content: string }>).map(r => ({ id: r.observation_id, text: words(r.content) }));
+
+  // 줄 전체를 그대로 적었으면 번호가 정한다. 똑같은 줄이 둘이거나 더 긴 줄에 통째로 들어 있는 줄도 고칠 수 있어야 한다.
+  if (given && rows.some(r => r.id === target.observation_id && r.text === given)) return;
+
+  if (!/[\p{L}\p{N}]/u.test(stripDatePrefix(given))) {
+    throw new Error('old_text must contain words of the observation itself: blank text, punctuation or the [date] ' +
+      'label alone does not identify it. Nothing was changed.');
+  }
+  // 날짜 머리말은 엔진이 붙인 표시라서, 호출자가 머리말까지 적었을 때만 견준다.
+  const dated = parseDatePrefix(given) !== null;
+  const matches = rows.filter(r => (dated ? r.text : stripDatePrefix(r.text)).includes(given)).map(r => r.id);
+
+  if (!matches.includes(target.observation_id)) {
+    const where = matches.length === 0
+      ? 'No active observation of this entity contains it. Read the line with getObservationHistory({observation_id}) ' +
+        'and check that it is the one you mean before you call again.'
+      : matches.length === 1
+        ? `It is in observation ${matches[0]}. If that is the one you mean, call again with that observation_id.`
+        : `It is in ${matches.length} other active observations. Use more words from the one you mean to find its observation_id.`;
+    throw new Error(`old_text is not in observation ${target.observation_id}. Nothing was changed. ${where}`);
+  }
+  if (matches.length > 1) {
+    throw new Error(`old_text is in ${matches.length} active observations of this entity, so it does not show which one ` +
+      'you mean. Nothing was changed. Use more words from the one you mean, up to its whole text including the leading ' +
+      '[date]. With the whole text, observation_id decides between identical lines.');
+  }
+}
+
 // §4.4 복합 전이: ①구 active -> superseded ②신규 revision -> active ③correct event.
 // 셋이 한 트랜잭션 안에서 일어나야 한다 — 호출자가 mutateEntityAndInvalidate 로 감싼다.
 export function correctRevision(db: Database.Database, a: {
-  observationId: string; content: string;
+  observationId: string; oldText: string; content: string;
   changeKind: 'correction' | 'world_change';
   reason?: string | null; actor?: string | null; ts: string;
-}): string {
+}): { observationId: string; replaced: string } {
   const cur = db.prepare(
-    `SELECT observation_id, root_id, entity_id, revision_no, projection_order, status
+    `SELECT observation_id, root_id, entity_id, revision_no, projection_order, status, content
      FROM entity_observations WHERE observation_id = ?`
   ).get(a.observationId) as {
     observation_id: string; root_id: string; entity_id: string;
-    revision_no: number; projection_order: number; status: ObsStatus;
+    revision_no: number; projection_order: number; status: ObsStatus; content: string;
   } | undefined;
 
   if (!cur) throw new Error(`observation ${a.observationId} not found`);
   if (cur.status !== 'active')
     throw new Error(`cannot correct an observation in status '${cur.status}' — only 'active' (spec §4.4)`);
+  assertMeantLine(db, cur, a.oldText);
 
   const newId = randomUUID();
   // ① 구 행을 먼저 superseded 로. active-per-root 부분 UNIQUE 때문에 순서가 계약이다.
@@ -112,7 +161,7 @@ export function correctRevision(db: Database.Database, a: {
   recordEvent(db, { rootId: cur.root_id, event: 'correct', fromId: cur.observation_id,
                     toId: newId, changeKind: a.changeKind, reason: a.reason ?? null,
                     actor: a.actor ?? null, ts: a.ts });
-  return newId;
+  return { observationId: newId, replaced: cur.content };
 }
 
 // §4.4 전이 표를 코드로. 표에 없는 조합은 거부한다 — 'superseded' 는 종착이다.

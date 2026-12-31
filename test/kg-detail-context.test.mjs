@@ -124,7 +124,7 @@ try {
 
       // entity: active observations only; a superseded revision does not appear
       const e1 = one(`SELECT observation_id FROM entity_observations WHERE content = '[2026-01-01] epsilon first'`).observation_id;
-      await m.correctObservation(e1, '[2026-01-01] epsilon first, corrected');
+      await m.correctObservation({ observation_id: e1, old_text: 'epsilon first', content: '[2026-01-01] epsilon first, corrected' });
       await m.generateKnowledgeGraphChunks();
       // 6.4.0: the INNER JOIN on documents throws "not found" for every KG chunk — that throw IS the defect
       const de = await expectDefectError(() => m.getDetailedContext('kg_entity_entity_zqxdetail_epsilon'), /not found/, 'KG entity chunk has no detail');

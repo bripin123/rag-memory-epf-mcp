@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { searchScopeCapability, searchScopeSchema } from '../searchScope.js';
+import { OLD_TEXT_REQUIRED } from '../observations/lifecycle.js';
 import { ToolDefinition, ToolCapabilityInfo, ToolRegistrationDescription } from './types.js';
 
 // === CREATE ENTITIES TOOL ===
@@ -693,6 +694,11 @@ this supersedes the old revision so both the mistake and the fix stay retrievabl
 - (!important!) The old revision becomes 'superseded' and the new one becomes 'active'
 - (!important!) The new revision keeps the old one's position in the entity's observation array
 - (!important!) Only an 'active' revision can be corrected
+- (!important!) **old_text proves that observation_id is the line you mean.** Write words you know from the
+  statement you want to fix. Do not copy them from whatever row a lookup returned: if that row is the wrong
+  one, the check passes and the wrong line is replaced
+- (!important!) The call is refused, and nothing changes, when that line does not contain old_text or when another
+  active observation of the entity contains it too. Then use more words, up to the whole text including its [date]
 - (!important!) Ordinary search returns only the new text; the old text is reachable through getObservationHistory
 </importantNotes>
 
@@ -704,13 +710,20 @@ this supersedes the old revision so both the mistake and the fix stay retrievabl
 
 <parameters>
 - observation_id: The active revision to correct (string, required)
+- old_text: Words from the line being replaced, enough to match only that line (string, required). Unicode form and
+  line breaks do not matter, upper and lower case do
 - content: The corrected text (string, required)
 - change_kind: 'correction' (it was wrong) or 'world_change' (it stopped being true). Default 'correction'
 - reason: Why (string, optional but strongly recommended)
 </parameters>
 
+<returns>
+- observation_id: The new active revision
+- replaced: { observation_id, content } of the old line. Check that it is the one you meant
+</returns>
+
 <examples>
-- {"observation_id": "…", "content": "Uses FTS5 for keyword search", "change_kind": "correction", "reason": "verified in source"}
+- {"observation_id": "…", "old_text": "Uses LIKE for keyword search", "content": "Uses FTS5 for keyword search", "change_kind": "correction", "reason": "verified in source"}
 </examples>`;
 
 export const correctObservationTool: ToolDefinition = {
@@ -720,16 +733,19 @@ export const correctObservationTool: ToolDefinition = {
       type: 'object',
       properties: {
         observation_id: { type: 'string', description: 'The active revision to correct' },
+        old_text: { type: 'string', description: 'Words from the line being replaced, found in no other active line' },
         content: { type: 'string', description: 'The corrected text' },
         change_kind: { type: 'string', description: "'correction' or 'world_change'" },
         reason: { type: 'string', description: 'Why this correction happened' },
       },
-      required: ['observation_id', 'content'],
+      required: ['observation_id', 'old_text', 'content'],
     },
   },
   description: correctObservationDescription,
   schema: {
     observation_id: z.string().describe('The active observation revision to correct'),
+    old_text: z.string({ required_error: OLD_TEXT_REQUIRED, invalid_type_error: OLD_TEXT_REQUIRED })
+      .describe('Words from the line you mean to replace, enough to match only that line of the entity'),
     content: z.string().describe('The corrected observation text'),
     change_kind: z.enum(['correction', 'world_change']).optional()
       .describe("'correction' = it was wrong; 'world_change' = it stopped being true. Default 'correction'"),
@@ -817,7 +833,7 @@ the events that changed it.
 <examples>
 - {"entity_name": "claude-mem"}
 - {"observation_id": "…"}
-- Find the revision to correct: {"entity_name": "My Project", "status": "active", "contains": "Status:", "limit": 1}
+- Find the revision to correct: {"entity_name": "My Project", "status": "active", "contains": "Status: build", "limit": 5}
 </examples>`;
 
 export const getObservationHistoryTool: ToolDefinition = {

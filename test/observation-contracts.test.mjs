@@ -38,7 +38,7 @@ async function freshManager() {
   const eid = 'entity_hist';
   const o0 = db.prepare(`SELECT observation_id FROM entity_observations
     WHERE entity_id=? AND projection_order=0`).get(eid).observation_id;
-  await mgr.correctObservation(o0, 'h0 fixed', 'correction', 'typo');
+  await mgr.correctObservation({ observation_id: o0, old_text: 'h0', content: 'h0 fixed', change_kind: 'correction', reason: 'typo' });
 
   const h = await mgr.getObservationHistory({ entity_name: 'Hist' });
   assert.ok(Array.isArray(h.roots), 'history must always return a roots array');
@@ -80,7 +80,7 @@ async function freshManager() {
   const all = await mgr.getObservationHistory({ entity_name: 'Many' });
   assert.deepEqual(Object.keys(all), ['roots'], 'no filter = the response is unchanged');
   const idOf = text => all.roots.flatMap(r => r.revisions).find(v => v.content.endsWith(text)).observation_id;
-  await mgr.correctObservation(idOf('Status: one'), 'Status: one fixed', 'world_change', 'later');
+  await mgr.correctObservation({ observation_id: idOf('Status: one'), old_text: 'Status: one', content: 'Status: one fixed', change_kind: 'world_change', reason: 'later' });
   await mgr.retractObservation(idOf('note b'), 'gone');
   // 'Status: one' 은 배열에서 앞자리지만 고친 판본은 나중에 적혔다 = 자리 순서가 아니라 적힌 순서로 고르는지 가른다
   const texts = h => h.roots.map(r => r.revisions.map(v => v.content.replace(/^\[[^\]]*\] /, '')));
@@ -92,7 +92,7 @@ async function freshManager() {
   const latest = await get({ status: 'active', contains: 'Status:', limit: 1 });
   assert.deepEqual(texts(latest), [['Status: one fixed']], 'limit keeps the most recently recorded');
   assert.equal(latest.matched_roots, 2, 'the caller can see that something was cut');
-  await mgr.correctObservation(latest.roots[0].revisions[0].observation_id, 'Status: one again', 'world_change', 'usable id');
+  await mgr.correctObservation({ observation_id: latest.roots[0].revisions[0].observation_id, old_text: 'one fixed', content: 'Status: one again', change_kind: 'world_change', reason: 'usable id' });
 
   assert.deepEqual(texts(await get({ status: 'retracted' })), [['note b']]);
   assert.deepEqual(texts(await get({ status: 'superseded', contains: 'fixed' })), [['Status: one fixed']]);
@@ -140,7 +140,7 @@ async function freshManager() {
   await mgr.createEntities([{ name: 'RT', entityType: 'CONCEPT', observations: ['rt-v1'] }]);
   const eid = 'entity_rt';
   const o1 = db.prepare(`SELECT observation_id FROM entity_observations WHERE entity_id=?`).get(eid).observation_id;
-  await mgr.correctObservation(o1, 'rt-v2', 'correction', 'round trip');
+  await mgr.correctObservation({ observation_id: o1, old_text: 'rt-v1', content: 'rt-v2', change_kind: 'correction', reason: 'round trip' });
   await mgr.addObservations([{ entityName: 'RT', contents: ['rt-second'],
     sources: [{ source_kind: 'document', source_ref: 'd1' }, { source_kind: 'decision', source_ref: 'D42' }] }]);
 
@@ -527,7 +527,7 @@ console.log('  OK: import invalidates derived state (merge true/false, non-empty
   assert.throws(() => validateToolArgs('retractObservation', { observation_id: 'x', index: 0 }),
     /unrecognized|unknown/i, 'old index field must be rejected, not stripped');
   assert.throws(() => validateToolArgs('correctObservation',
-    { observation_id: 'x', content: 'y', observation_index: 0 }),
+    { observation_id: 'x', old_text: 'z', content: 'y', observation_index: 0 }),
     /unrecognized|unknown/i, 'old observation_index must be rejected');
   // 정상 인자는 통과한다 (strict 가 정상 경로를 막지 않는다)
   assert.deepEqual(validateToolArgs('retractObservation', { observation_id: 'x' }),

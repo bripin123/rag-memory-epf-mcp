@@ -1819,30 +1819,30 @@ export class RAGKnowledgeGraphManager {
     return owner;
   }
 
-  async correctObservation(
-    observationId: string, content: string,
-    changeKind: 'correction' | 'world_change' = 'correction',
-    reason?: string
-  ): Promise<string> {
+  // Takes and returns the tool's own field names, so a caller cannot swap old_text and content by position.
+  async correctObservation({ observation_id: observationId, old_text: oldText, content, change_kind: changeKind = 'correction', reason }: {
+    observation_id: string; old_text: string; content: string;
+    change_kind?: 'correction' | 'world_change'; reason?: string;
+  }): Promise<{ observation_id: string; replaced: { observation_id: string; content: string } }> {
     if (!this.db) throw new Error('Database not initialized');
     const row = this.db.prepare(`SELECT entity_id FROM entity_observations WHERE observation_id = ?`)
       .get(observationId) as { entity_id: string } | undefined;
     if (!row) throw new Error(`observation ${observationId} not found`);
 
-    let newId = '';
+    let done: ReturnType<typeof correctRevision>;
     const ts = new Date().toISOString();
     let owner: string;
     this.mutateEntityAndInvalidate(row.entity_id, (kg) => {
       owner = this.observationOwner(observationId, row.entity_id);
       const cited = kg.collect([observationId]);
-      newId = correctRevision(this.db!, {
-        observationId, content: this._timestampObservation(content),
+      done = correctRevision(this.db!, {
+        observationId, oldText, content: this._timestampObservation(content),
         changeKind, reason: reason ?? null, ts
       });
       kg.mark(cited);
     });
     await this.tryEmbedEntity(row.entity_id, 'bulk', owner!);
-    return newId;
+    return { observation_id: done!.observationId, replaced: { observation_id: observationId, content: done!.replaced } };
   }
 
   private async _transition(
@@ -5948,12 +5948,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
 
       // v13 observation lifecycle (spec §6.1 / §6.2)
       case "correctObservation":
-        return { content: [{ type: "text", text: JSON.stringify({ observation_id: await ragKgManager.correctObservation(
-          (validatedArgs as any).observation_id as string,
-          (validatedArgs as any).content as string,
-          (validatedArgs as any).change_kind ?? 'correction',
-          (validatedArgs as any).reason
-        ) }, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.correctObservation(validatedArgs as any), null, 2) }] };
       case "retractObservation":
         await ragKgManager.retractObservation((validatedArgs as any).observation_id as string, (validatedArgs as any).reason);
         return { content: [{ type: "text", text: JSON.stringify({ observation_id: (validatedArgs as any).observation_id, status: 'retracted' }, null, 2) }] };

@@ -18,7 +18,7 @@ try {
     ['addObservations', () => m.addObservations([{ entityName: 'Def Alpha', contents: [`${D}alpha three`] }])],
     ['createRelations', () => m.createRelations([{ from: 'Def Alpha', to: '기본 베타', relationType: 'FUNDS_PROJECT' }, { from: '기본 베타', to: 'Def Gamma', relationType: 'uses' }])],
     ['updateRelations', () => m.updateRelations([{ from: 'Def Alpha', to: '기본 베타', relationType: 'FUNDS_PROJECT', confidence: 0.7 }])],
-    ['correctObservation', async () => { const o = one(`SELECT observation_id FROM entity_observations WHERE content = ?`, `${D}alpha two`).observation_id; await m.correctObservation(o, `${D}alpha two, corrected`); }],
+    ['correctObservation', async () => { const o = one(`SELECT observation_id FROM entity_observations WHERE content = ?`, `${D}alpha two`).observation_id; await m.correctObservation({ observation_id: o, old_text: 'alpha two', content: `${D}alpha two, corrected` }); }],
     ['syncDocumentFromFile', () => m.syncDocumentFromFile('/def.md', 'def-doc', { content: '# Def\n\nDef Alpha funds 기본 베타.\n' })],
     ['storeDocument + chunkDocument', async () => { await m.storeDocument('def-doc-2', 'Plain body for the default check.', {}); await m.chunkDocument('def-doc-2'); }],
     // embeds def-doc-2 too, so the search control below sees full chunk coverage ('hybrid', not 'hybrid-partial')

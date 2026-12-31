@@ -94,7 +94,7 @@ try {
   // profile-scoped cache: what this proves is the KG CAS write-back on the backfill path, not a fresh inference.
   step('backfill callback restored a cached real-model vector through the KG CAS',ok === true && meta.profile_id === m.currentProfileId && meta.provenance_state === 'verified', meta);
   const labObs = obsRef('zqxrealgrant90').observation_id;
-  await m.correctObservation(labObs, `${D}Real Lab studies coral reef restoration with zqxrealgrant90 funding and zqxrealnew92 volunteers.`);
+  await m.correctObservation({ observation_id: labObs, old_text: 'zqxrealgrant90', content: `${D}Real Lab studies coral reef restoration with zqxrealgrant90 funding and zqxrealnew92 volunteers.` });
   for (const q of [NL, 'zqxrealquote91']) step(`after the cited observation changed: evidence chunk absent (${q})`, !(await search(q)).results.some(x => x.chunk_id === CH));
   let detailGone = false; try { await m.getDetailedContext(CH); } catch (e) { detailGone = /not found/.test(e.message); }
   step('after the change: detail fails like an unknown chunk', detailGone);

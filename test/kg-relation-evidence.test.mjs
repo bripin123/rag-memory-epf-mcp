@@ -144,7 +144,7 @@ try {
   await m.retractObservation(oRet, 'test');
   await rejectsZeroWrites('retracted observation', [{ relationship_id: R1, evidence: [retRef] }], 'observation-not-active');
   const oldRef = obsRef(oCor);
-  const oCor2 = await m.correctObservation(oCor, `${D}corrected text`);
+  const oCor2 = (await m.correctObservation({ observation_id: oCor, old_text: 'to be corrected', content: `${D}corrected text` })).observation_id;
   await rejectsZeroWrites('historical (superseded) revision', [{ relationship_id: R1, evidence: [oldRef] }], 'observation-not-active');
   await rejectsZeroWrites('current id, stale revision number', [{ relationship_id: R1, evidence: [{ ...obsRef(oCor2), revision_no: 1 }] }], 'observation-revision-mismatch');
   await rejectsZeroWrites('content hash mismatch', [{ relationship_id: R1, evidence: [{ ...obsRef(oCor2), content_sha256: sha('something else') }] }], 'observation-content-mismatch');

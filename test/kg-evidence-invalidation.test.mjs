@@ -127,7 +127,7 @@ try {
     after: () => m.createRelations([{ from: 'Inv Source', to: 'Inv Target', relationType: 'BACKS' }]) });
   // correct + the caller regenerates with the new revision -> the new fact is retrieved
   await writerCase('correctObservation', { token: 'zqxcited71',
-    act: async () => { const o = obsLike('Inv Target', 'zqxcited71'); await m.correctObservation(o.observation_id, `${D}target holds zqxcited71 and zqxnewfact74`); } });
+    act: async () => { const o = obsLike('Inv Target', 'zqxcited71'); await m.correctObservation({ observation_id: o.observation_id, old_text: 'zqxcited71', content: `${D}target holds zqxcited71 and zqxnewfact74` }); } });
   await redCase('regeneration after correction retrieves the new fact', {
     control: async () => { await fresh('zqxnewfact74'); },
     defect: async () => {
@@ -190,7 +190,7 @@ try {
         plantBad('bad_unknown_kind', [{ kind: 'url', href: 'x' }]);
         plantBad('bad_sources', [{ ...meta.evidence_refs[1], sources: [null] }]);
         plantBad('bad_empty_list', []);
-        await m.correctObservation(other.observation_id, `${D}target unrelated note, corrected`);
+        await m.correctObservation({ observation_id: other.observation_id, old_text: 'target unrelated note', content: `${D}target unrelated note, corrected` });
         for (const id of BAD) defect(one(`SELECT count(*) n FROM chunk_metadata WHERE chunk_id = ?`, id).n === 0, `R4: malformed row ${id} survived a lookup`);
         assert.equal(one(`SELECT rowid FROM chunk_metadata WHERE chunk_id = ?`, CHUNK)?.rowid, r, 'R4: a well-formed row that does not cite the corrected observation must survive');
         assert.equal(vecAt(r), 1);

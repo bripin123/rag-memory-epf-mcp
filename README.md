@@ -53,7 +53,7 @@ Place this `.mcp.json` in each project folder with its own `DB_FILE_PATH`. Each 
 ### Observation Lifecycle (7)
 | Tool | Description | Annotation |
 |------|------------|------------|
-| `correctObservation` | Supersede a revision with corrected text, keeping the old one | |
+| `correctObservation` | Supersede a revision with corrected text, keeping the old one. `old_text` must match only that line | |
 | `retractObservation` | `active` → `retracted` (hidden from search, kept in history) | |
 | `restoreObservation` | `retracted` → `active` | |
 | `approveObservation` | `provisional` → `active` | |
@@ -194,6 +194,13 @@ retry after correcting the cause. With no command set, the engine skips the
 external check. Older engines ignore these options.
 
 ## Changelog
+
+### Unreleased
+
+- **Breaking:** `correctObservation` requires `old_text`, words from the observation you mean to replace. The correction is refused, and nothing changes, when the observation named by `observation_id` does not contain them or when another active observation of the same entity contains them too. Before this, any valid id was accepted: a correction meant for one line replaced the line before it, without an error, and the wrong line stayed active for five months.
+- A call without `old_text` gets an error that says what to add. Unicode form (NFC/NFD), line breaks and repeated spaces do not affect the match. Quoting the whole line lets you correct one of several identical lines.
+- **Added:** the reply has `replaced`, the id and full text of the old line, next to the new `observation_id`.
+- Database schema remains v14 and the tool count stays at 38. See [updating](docs/UPDATING.md).
 
 ### v6.4.11 (2026-12-31)
 
@@ -524,6 +531,7 @@ ids, provenance, and a status, and `entities.observations` becomes a projection 
 the `active` revisions.
 
 - **Corrections keep the previous revision.** `correctObservation(observation_id, content, change_kind, reason)`
+  (later versions also require `old_text`)
   marks the old revision `superseded` and inserts a new one that inherits its position in the array,
   so a correction does not reorder anything.
 - **Search returns `active` revisions only.** A retracted or superseded fact stops coming back from

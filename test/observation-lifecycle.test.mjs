@@ -144,7 +144,7 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
 
   // ② correct
   const o1 = db.prepare(`SELECT observation_id FROM entity_observations WHERE entity_id=?`).get(eid).observation_id;
-  const o2 = await mgr.correctObservation(o1, 'v2 corrected', 'correction', 'was wrong');
+  const o2 = (await mgr.correctObservation({ observation_id: o1, old_text: 'v1', content: 'v2 corrected', change_kind: 'correction', reason: 'was wrong' })).observation_id;
   assert.equal(count('observation_roots', `entity_id=?`, eid), 1, 'A②: roots must not grow');
   assert.equal(count('entity_observations', `entity_id=?`, eid), 2, 'A②: revisions');
   assert.equal(count('observation_events', `root_id=?`, rid), 2, 'A②: events');
@@ -228,7 +228,7 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
   const sup = db.prepare(`SELECT observation_id FROM entity_observations WHERE status='superseded'`).get().observation_id;
   await assert.rejects(() => mgr.restoreObservation(sup, 'nope'), /superseded/i,
     'superseded must be terminal');
-  await assert.rejects(() => mgr.correctObservation(sup, 'x'), /only 'active'/,
+  await assert.rejects(() => mgr.correctObservation({ observation_id: sup, old_text: 'v1', content: 'x' }), /only 'active'/,
     'correct must require active');
   console.log('  OK: illegal transition refused');
 }
@@ -328,8 +328,8 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
   await mgr.createEntities([{ name: 'ADV4', entityType: 'CONCEPT', observations: ['c1'] }]);
   const eid = 'entity_adv4';
   const o1 = db.prepare(`SELECT observation_id FROM entity_observations WHERE entity_id=?`).get(eid).observation_id;
-  const o2 = await mgr.correctObservation(o1, 'c2', 'correction', 'x');
-  const o3 = await mgr.correctObservation(o2, 'c3', 'correction', 'y');
+  const o2 = (await mgr.correctObservation({ observation_id: o1, old_text: 'c1', content: 'c2', reason: 'x' })).observation_id;
+  const o3 = (await mgr.correctObservation({ observation_id: o2, old_text: 'c2', content: 'c3', reason: 'y' })).observation_id;
   const rid = db.prepare(`SELECT root_id FROM observation_roots WHERE entity_id=?`).get(eid).root_id;
   assert.equal(count('entity_observations', `root_id=?`, rid), 3, 'ADV4: 3-revision chain');
 

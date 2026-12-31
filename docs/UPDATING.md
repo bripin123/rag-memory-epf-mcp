@@ -117,6 +117,27 @@ the next start becomes a clean download owner.
 once active tool calls have finished and queued output has been written. An idle
 server exits immediately.
 
+## Unreleased (schema v14, unchanged): `correctObservation` requires `old_text`
+
+No migration and no re-embedding. Restart the MCP client so that it loads the new version and its tool schema, and
+update every stored prompt or procedure that calls `correctObservation`.
+
+```json
+{"observation_id": "…", "old_text": "listens on port 80", "content": "The server listens on port 81", "reason": "verified"}
+```
+
+- `old_text` is a piece of the line you mean to replace. Write it from the statement you want to fix, not by copying
+  the row a lookup returned. If the lookup returned the wrong row, its own text always passes the check.
+- The call is refused, and nothing changes, when that line does not contain `old_text` or when another active observation
+  of the entity contains it too. Use more words, up to the whole text including its leading `[date]`.
+- The leading `[date]` label is compared only when `old_text` starts with one. The label alone is not enough.
+- The reply is `{observation_id, replaced: {observation_id, content}}`. `replaced` is the old line. If it is not the one
+  you meant, correct the new `observation_id` back to that text.
+- A call without `old_text` fails with an error that explains the argument. An older engine rejects `old_text` as an
+  unknown argument, so procedures and engine have to change together.
+
+To go back, pin `rag-memory-epf-mcp@6.4.11` and remove `old_text` from the calls. The database needs no change.
+
 ## v6.4.11 (schema v14, unchanged): pick observations from a long history
 
 No migration and no re-embedding. Restart the MCP client so that it loads the new version and its tool schema.
