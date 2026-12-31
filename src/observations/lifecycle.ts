@@ -85,9 +85,6 @@ export const OLD_TEXT_REQUIRED =
   'containing those words and no other active observation of the entity contains them. ' +
   'Call again with {observation_id, old_text, content, change_kind, reason}.';
 
-// 유니코드 표기(NFC/NFD)와 줄바꿈·연속 공백만 다른 말은 같은 말로 본다.
-const words = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim();
-
 // 번호만으로는 호출자가 뜻한 줄인지 알 수 없다. 2026-08-01 에 바로 앞줄의 번호로 고친 것이 오류 없이 저장돼
 // 다섯 달 동안 드러나지 않았다. 그래서 고치려는 줄의 말을 함께 받아 번호와 맞춰 본다.
 // 오류에 번호가 가리키는 줄의 글을 싣지 않는다: 호출자가 그 글을 베껴 다시 부르면 이 확인이 뜻을 잃는다.
@@ -107,10 +104,12 @@ function assertMeantLine(db: Database.Database, target: { observation_id: string
   const rows = db.prepare(`SELECT observation_id, content FROM entity_observations
                            WHERE entity_id = ? AND status = 'active'`).all(target.entity_id) as
     Array<{ observation_id: string; content: string }>;
-  const given = words(oldText);
+  const given = oldText.normalize('NFC');
   // 견주는 대상은 머리말까지 포함한 줄 전체다. 머리말을 떼고 견주면 거기 적힌 말이 겹쳐도 못 본다.
-  // whole_line 은 저장된 글과 글자까지 같아야 한다. 공백 차이를 봐주면 뜻한 줄이 이미 고쳐져 없을 때 비슷한 옆줄이 통과한다.
-  const matches = rows.filter(({ content }) => wholeLine ? content === oldText : words(content).includes(given))
+  // 공백 차이는 봐주지 않는다. 봐주면 뜻한 줄이 이미 고쳐져 없을 때 공백만 다른 옆줄이 통과한다. 한글 자모 표기(NFC/NFD)만
+  // 같게 보되, getObservationHistory 의 contains 가 찾는 줄(적힌 그대로)도 빠짐없이 센다.
+  const matches = rows.filter(({ content }) => wholeLine ? content === oldText
+    : content.includes(oldText) || content.normalize('NFC').includes(given))
     .map(r => r.observation_id);
 
   if (!matches.includes(target.observation_id)) {

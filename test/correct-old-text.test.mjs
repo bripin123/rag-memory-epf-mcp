@@ -154,7 +154,7 @@ test('words inside a leading bracket count, whatever separates them', async () =
   for (const gap of ['\n', '\r', '\u2028', '\u2029', ' ']) {
     const { ids } = await imported('[2026-08-01] 대가: 색인 1회', `[2026-08-01 memo${gap}대가] 검증 2회`);
     await refused([ids[0], '대가'], /2 active observations/);
-    await correct(ids[1], 'memo 대가');
+    await correct(ids[1], `memo${gap}대가`);
   }
 });
 
@@ -180,13 +180,28 @@ test('whole_line with the id of another line never asks for more words', async (
   assert.doesNotMatch(message, /more words/);
 });
 
-test('Hangul form and line breaks do not decide the match', async () => {
+test('Hangul form does not decide the match', async () => {
   for (const [stored, given] of [['NFC', 'NFD'], ['NFD', 'NFC']]) {
-    const { ids: [id] } = await entity('기억을 고치는\n  장치'.normalize(stored), 'other');
+    const { ids: [id] } = await entity('기억을 고치는 장치'.normalize(stored), 'other');
     await correct(id, '고치는 장치'.normalize(given));
   }
   const { ids: [id] } = await entity('각도'.normalize('NFD'));
   await refused([id, '가'], /no active observation/i);              // a syllable is not half of another one
+});
+
+test('spacing counts: a neighbour never stands in for a line another session already corrected', async () => {
+  const { ids: [meant, neighbour] } = await imported('검증\n2회 끝', '검증  2회 끝');
+  await refused([neighbour, '검증\n2회'], new RegExp(`It is in observation ${meant}`));
+  await correct(meant, '검증\n2회', 'corrected elsewhere');
+  await refused([neighbour, '검증\n2회'], /no active observation/i);
+});
+
+test('every line that the contains filter finds is counted', async () => {
+  const { name, ids: [, sale] } = await imported('Cafe\u0301 closes at 18', 'Cafe sale ends at 19');
+  const found = await m.getObservationHistory({ entity_name: name, status: 'active', contains: 'Cafe', limit: 1 });
+  assert.equal(found.matched_roots, 2);
+  await refused([sale, 'Cafe'], /2 active observations/);
+  await correct(sale, 'Cafe sale');
 });
 
 test('a superseded id still gets the status error, and an unknown id its own', async () => {

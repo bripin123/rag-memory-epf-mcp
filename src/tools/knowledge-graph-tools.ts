@@ -696,7 +696,7 @@ this supersedes the old revision so both the mistake and the fix stay retrievabl
 - (!important!) Only an 'active' revision can be corrected
 - (!important!) **old_text proves that observation_id is the line you mean.** Write words you know from the
   statement you want to fix. Do not copy them from whatever row a lookup returned: if that row is the wrong
-  one, the check passes and the wrong line is replaced
+  one, the check can pass and the wrong line is replaced
 - (!important!) The call is refused, and nothing changes, when that line does not contain old_text or,
   unless whole_line is true, when another active observation of the entity contains it too. Then use more words
 - (!important!) A line that cannot be quoted at greater length (identical to another line, contained in a longer one, or
@@ -712,8 +712,8 @@ this supersedes the old revision so both the mistake and the fix stay retrievabl
 
 <parameters>
 - observation_id: The active revision to correct (string, required)
-- old_text: Words from the line being replaced, enough to match only that line (string, required). Unicode form and
-  spacing do not matter without whole_line, upper and lower case do
+- old_text: Words from the line being replaced, enough to match only that line (string, required). Case, spacing
+  and line breaks count. Unicode form (NFC/NFD) does not, unless whole_line is true
 - whole_line: true states that old_text is the entire line, exactly as getObservationHistory returns it: [date], spacing
   and line breaks included (boolean, optional, default false)
 - content: The corrected text (string, required)
