@@ -534,7 +534,7 @@ and if you deleted the wrong duplicate, nothing recorded that either. Observatio
 ids, provenance, and a status, and `entities.observations` becomes a projection synthesised from
 the `active` revisions.
 
-- **Corrections keep the previous revision.** `correctObservation(observation_id, content, change_kind, reason)`
+- **Corrections keep the previous revision.** `correctObservation({observation_id, content, change_kind, reason})`
   (since v6.5.0 also `old_text`)
   marks the old revision `superseded` and inserts a new one that inherits its position in the array,
   so a correction does not reorder anything.
@@ -551,7 +551,7 @@ the `active` revisions.
   Unknown provenance is zero source rows — the engine does not invent one.
 - **`observation_ids`**: `addObservations` and `createEntities` return ids aligned 1:1 with the input,
   `null` where no revision was created (dedup or source-only).
-- **`purgeObservation(observation_id, 'PURGE')`** (since v6.5.0 also `old_text`) physically deletes, as a suffix purge from the
+- **`purgeObservation({observation_id, confirm: 'PURGE'})`** (since v6.5.0 also `old_text`) physically deletes, as a suffix purge from the
   target to the newest revision of that root. It is separate, explicit, and almost never what you want.
 - **⚠️ BREAKING**: `deleteObservations` is deprecated. It now performs a soft **retract** instead of
   a delete, and a batch where any item matches two or more active revisions **aborts with zero
