@@ -713,7 +713,7 @@ this supersedes the old revision so both the mistake and the fix stay retrievabl
 <parameters>
 - observation_id: The active revision to correct (string, required)
 - old_text: Words from the line being replaced, enough to match only that line (string, required). Case, spacing
-  and line breaks count. Unicode form (NFC/NFD) does not, unless whole_line is true
+  and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless whole_line is true
 - whole_line: true states that old_text is the entire line, exactly as getObservationHistory returns it: [date], spacing
   and line breaks included (boolean, optional, default false)
 - content: The corrected text (string, required)

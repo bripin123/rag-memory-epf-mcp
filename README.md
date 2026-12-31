@@ -198,7 +198,7 @@ external check. Older engines ignore these options.
 ### Unreleased
 
 - **Breaking:** `correctObservation` requires `old_text`, words from the observation you mean to replace. The correction is refused, and nothing changes, when the observation named by `observation_id` does not contain them or, unless `whole_line` is true, when another active observation of the same entity contains them too. Before this, any valid id was accepted: a correction meant for one line replaced the line before it, without an error, and the wrong line stayed active for five months.
-- A call without `old_text` gets an error that says what to add. Unicode form (NFC/NFD) does not affect the match; case, spacing and line breaks do. A line identical to another, or contained in a longer one, is corrected by passing its exact whole text and `whole_line: true`; there, Unicode form counts too.
+- A call without `old_text` gets an error that says what to add. Composed and decomposed text (NFC/NFD) match each other; case, spacing and line breaks count. A line identical to another, or contained in a longer one, is corrected by passing its exact whole text and `whole_line: true`; there, Unicode form counts too.
 - **Added:** the reply has `replaced`, the id and full text of the old line, next to the new `observation_id`.
 - Database schema remains v14 and the tool count stays at 38. See [updating](docs/UPDATING.md).
 

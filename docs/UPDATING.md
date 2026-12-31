@@ -128,7 +128,8 @@ update every stored prompt or procedure that calls `correctObservation`.
 
 - `old_text` is a piece of the line you mean to replace. Write it from the statement you want to fix, not by copying
   the row a lookup returned. If the lookup returned the wrong row, its own text can pass the check.
-- Case, spacing and line breaks count. Unicode form (NFC/NFD) does not, unless `whole_line` is true.
+- Case, spacing and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless `whole_line`
+  is true.
 - The call is refused, and nothing changes, when that line does not contain `old_text` or, unless `whole_line` is true, when
   another active observation of the entity contains it too. Use more words.
 - If the line has no words of its own (it is identical to another line, contained in a longer one, or blank), pass its whole
