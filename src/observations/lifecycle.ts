@@ -110,7 +110,8 @@ function assertMeantLine(db: Database.Database, target: { observation_id: string
   const given = words(oldText);
   // 견주는 대상은 머리말까지 포함한 줄 전체다. 머리말을 떼고 견주면 거기 적힌 말이 겹쳐도 못 본다.
   let found = rows.filter(({ content }) => wholeLine ? words(content) === given : words(content).includes(given));
-  // 공백만 다른 두 줄이 있으면 글자까지 같은 쪽이 호출자가 뜻한 줄이다.
+  // 공백·유니코드 표기만 다른 줄이 함께 맞으면 글자까지 같은 쪽이 호출자가 뜻한 줄이다. 그런 줄이 없으면 아래에서
+  // 거절한다. 번호가 고르는 것은 글자까지 똑같은 줄 사이에서만이다.
   if (wholeLine && found.some(r => r.content === oldText)) found = found.filter(r => r.content === oldText);
   const matches = found.map(r => r.observation_id);
 
@@ -130,6 +131,10 @@ function assertMeantLine(db: Database.Database, target: { observation_id: string
     throw new Error(`old_text is in ${matches.length} active observations of this entity, so it does not show which one ` +
       'you mean. Nothing was changed. Use more words from the one you mean. Only if that line says nothing more, pass its ' +
       'whole text including the leading [date] and whole_line: true.');
+  }
+  if (wholeLine && new Set(found.map(r => r.content)).size > 1) {
+    throw new Error(`old_text matches ${matches.length} active observations that differ only in spacing or Unicode form. ` +
+      'Nothing was changed. Pass the text of the one you mean exactly as getObservationHistory returns it.');
   }
 }
 

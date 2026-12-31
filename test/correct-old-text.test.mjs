@@ -165,6 +165,18 @@ test('whole_line prefers the line with exactly that text over one that differs o
   await correct(spaced, ' 같은  줄 ', 'y', true);                    // no exact line: spacing does not matter
 });
 
+test('whole_line never lets the id pick between lines whose texts differ', async () => {
+  const { ids: [broken, wide] } = await imported('[2026-08-01] 검증\n2회', '[2026-08-01] 검증  2회');
+  for (const id of [broken, wide]) {
+    await refused([id, '[2026-08-01] 검증 2회', 'x', true], /2 active observations that differ only in spacing or Unicode form/);
+  }
+  const { ids: [nfd] } = await imported('각도'.normalize('NFD'), '각도'.normalize('NFC'));
+  await refused([nfd, '각도'.normalize('NFC'), 'x', true], /Nothing was changed/);
+  await correct(nfd, '각도'.normalize('NFD'), 'x', true);
+  await correct(broken, '[2026-08-01] 검증\n2회', 'x', true);
+  await correct(wide, '[2026-08-01] 검증  2회', 'y', true);
+});
+
 test('whole_line is only the boolean true, also for a direct caller', async () => {
   const { ids: [id] } = await entity('[2026-08-01] 색인', '[2026-08-01] 색인 둘');
   for (const no of [false, 'false', 'true', 1]) await refused([id, '[2026-08-01] 색인', 'x', no], /2 active observations/);
