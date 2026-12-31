@@ -117,6 +117,23 @@ the next start becomes a clean download owner.
 once active tool calls have finished and queued output has been written. An idle
 server exits immediately.
 
+## v6.4.11 (schema v14, unchanged): pick observations from a long history
+
+No migration and no re-embedding. Restart the MCP client so that it loads the new version and its tool schema.
+
+To find the observation to correct on an entity with many observations:
+
+```json
+{"entity_name": "My Project", "status": "active", "contains": "Status:", "limit": 1}
+```
+
+- `status` is one of `active`, `provisional`, `superseded`, `retracted`.
+- `contains` is a case-sensitive piece of the text. `%` and `_` are plain characters.
+- `limit` counts observations, not revisions. Add `status: "active"` to get one revision for each.
+- An older engine rejects these inputs as unknown arguments instead of ignoring them.
+
+To go back, pin `rag-memory-epf-mcp@6.4.10`. The database needs no change.
+
 ## v6.4.10 (schema v14, unchanged): Korean word forms in document search, optional search scope
 
 Restart the MCP server to pick up the new code. A v14 database needs no conversion and no

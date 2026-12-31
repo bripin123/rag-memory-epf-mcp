@@ -195,6 +195,11 @@ external check. Older engines ignore these options.
 
 ## Changelog
 
+### v6.4.11 (2026-12-31)
+
+- **Added:** `getObservationHistory` accepts optional `status`, `contains` and `limit`. They return only the matching revisions, plus `matched_roots`, the number of matches before the limit. On an entity with about 860 observations the reply fell from about 1.5 million characters to about 1,600, so the `observation_id` to correct can be found without reading the database file. `limit` keeps the most recently recorded observations; it compares actual times, and equal times are decided by position, which survives an export and import into a new database.
+- Calls without these inputs return exactly what they did before. Database schema remains v14 and the tool count stays at 38. See [updating](docs/UPDATING.md).
+
 ### v6.4.10 (2026-12-28)
 
 - **Changed:** Korean words in a query now also match other forms of the same word in document text. `전파하는` finds chunks that contain `전파`, and decomposed (NFD) Hangul or words wrapped in punctuation are normalized first. Known endings are removed without a dictionary, so a noun whose last syllable looks like a particle can match a few extra chunks. Queries without Hangul and entity name search behave as before.
