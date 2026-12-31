@@ -47,7 +47,7 @@ const db = mgr.db;
     assert.ok(has(await fn()), `T7 positive control failed for ${name} — the oracle proves nothing`);
   }
 
-  await mgr.retractObservation(oid, 'stale');
+  await mgr.retractObservation({ observation_id: oid, old_text: db.prepare(`SELECT content FROM entity_observations WHERE observation_id = ?`).pluck().get(oid), reason: 'stale' });
 
   for (const [name, fn] of Object.entries(modes)) {
     assert.ok(!has(await fn()), `T7: ${name} still returns the retracted observation`);

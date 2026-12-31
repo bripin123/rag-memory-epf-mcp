@@ -77,7 +77,7 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
 
   const mid = db.prepare(`SELECT observation_id FROM entity_observations
     WHERE entity_id=? AND projection_order=1`).get(eid).observation_id;
-  await mgr.retractObservation(mid, 'test');
+  await mgr.retractObservation({ observation_id: mid, old_text: 'b', reason: 'test' });
   assert.deepEqual(proj(eid).map(strip), ['a', 'c'], 'projection after retract');
 
   await mgr.restoreObservation(mid, 'test');
@@ -92,7 +92,7 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
               VALUES (?, 'stale')`).run(eid);
   const mid = db.prepare(`SELECT observation_id FROM entity_observations
     WHERE entity_id=? AND projection_order=1`).get(eid).observation_id;
-  await mgr.retractObservation(mid, 'again');
+  await mgr.retractObservation({ observation_id: mid, old_text: 'b', reason: 'again' });
   assert.equal(count('entity_embedding_metadata', `entity_id=?`, eid), 0,
     'entity vector not invalidated on observation change');
   console.log('  OK: vector invalidation');
@@ -106,7 +106,7 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
               VALUES ('kgc1','entity',?,0,'stale kg text')`).run(eid);
   assert.equal(count('chunk_metadata', `chunk_type='entity' AND entity_id=?`, eid), 1, 'fixture');
   const oid = db.prepare(`SELECT observation_id FROM entity_observations WHERE entity_id=?`).get(eid).observation_id;
-  await mgr.retractObservation(oid, 'kg');
+  await mgr.retractObservation({ observation_id: oid, old_text: 'kg fact', reason: 'kg' });
   assert.equal(count('chunk_metadata', `chunk_type='entity' AND entity_id=?`, eid), 0,
     'stale KG chunk not removed on observation change');
   console.log('  OK: stale KG chunk removal');
@@ -118,7 +118,7 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
   const eid = 'entity_ord';
   const o1 = db.prepare(`SELECT observation_id FROM entity_observations
     WHERE entity_id=? AND projection_order=1`).get(eid).observation_id;
-  await mgr.retractObservation(o1, 'free the order');
+  await mgr.retractObservation({ observation_id: o1, old_text: 'p1', reason: 'free the order' });
   const added = await mgr.addObservations([{ entityName: 'Ord', contents: ['p2'] }]);
   const newOrd = db.prepare(`SELECT projection_order FROM entity_observations WHERE observation_id=?`)
     .get(added[0].observation_ids[0]).projection_order;
@@ -162,7 +162,7 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
   assert.equal(pa, pb, 'A②: projection_order not inherited');
 
   // ③ retract — revision 증가 없음
-  await mgr.retractObservation(o2, 'no longer relevant');
+  await mgr.retractObservation({ observation_id: o2, old_text: 'v2 corrected', reason: 'no longer relevant' });
   assert.equal(count('observation_roots', `entity_id=?`, eid), 1, 'A③: roots');
   assert.equal(count('entity_observations', `entity_id=?`, eid), 2, 'A③: retract must not add a revision');
   assert.equal(count('observation_events', `root_id=?`, rid), 3, 'A③: events');
@@ -239,10 +239,10 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
   const eid = 'entity_purge';
   const oid = db.prepare(`SELECT observation_id FROM entity_observations WHERE entity_id=?`).get(eid).observation_id;
 
-  await assert.rejects(() => mgr.purgeObservation(oid, 'yes'), /PURGE/, 'purge without confirm must reject');
+  await assert.rejects(() => mgr.purgeObservation({ observation_id: oid, old_text: 'gone soon', confirm: 'yes' }), /PURGE/, 'purge without confirm must reject');
   assert.equal(count('entity_observations', `observation_id=?`, oid), 1);
 
-  const r = await mgr.purgeObservation(oid, 'PURGE');
+  const r = await mgr.purgeObservation({ observation_id: oid, old_text: 'gone soon', confirm: 'PURGE' });
   assert.equal(r.purged, 1);
   assert.equal(count('entity_observations', `observation_id=?`, oid), 0,
     'purge must physically delete the revision');
@@ -334,7 +334,7 @@ const proj = (eid) => JSON.parse(db.prepare(`SELECT observations FROM entities W
   assert.equal(count('entity_observations', `root_id=?`, rid), 3, 'ADV4: 3-revision chain');
 
   // 가운데(rev2)를 purge -> rev3 도 함께 사라진다 (suffix)
-  const r = await mgr.purgeObservation(o2, 'PURGE');
+  const r = await mgr.purgeObservation({ observation_id: o2, old_text: 'c2', confirm: 'PURGE' });
   assert.equal(r.purged, 2, 'ADV4: purging rev2 must remove rev2 and rev3');
   assert.equal(count('entity_observations', `root_id=?`, rid), 1, 'ADV4: only rev1 remains');
   // dangling event 가 없다

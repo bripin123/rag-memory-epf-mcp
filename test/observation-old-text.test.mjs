@@ -1,4 +1,4 @@
-// correctObservation must change the statement the caller means, not whatever row the id names.
+// Correcting, retracting and purging must hit the statement the caller means, not whatever row the id names.
 // Real case (2026-08-01): a correction meant for the "대가(…)" line replaced the "실측 확증" line right
 // before it. The id was valid, so nothing failed, and the wrong line stayed active for five months.
 import assert from 'node:assert/strict';
@@ -22,15 +22,19 @@ const active = name => m.db.prepare(`SELECT o.content FROM entity_observations o
 const correct = (observation_id, old_text, content = 'corrected', whole_line) =>
   m.correctObservation({ observation_id, old_text, content, whole_line });
 
+const retract = (observation_id, old_text, whole_line) => m.retractObservation({ observation_id, old_text, whole_line, reason: 'test' });
+const purge = (observation_id, old_text, whole_line, confirm = 'PURGE') =>
+  m.purgeObservation({ observation_id, old_text, whole_line, confirm });
+
 // Everything a correction can touch: revisions, events, projection, vectors, KG chunks, search index.
 const TABLES = ['entities', 'observation_roots', 'entity_observations', 'observation_sources', 'observation_events',
   'entity_embedding_metadata', 'entity_embeddings', 'chunk_metadata', 'chunks', 'entities_fts'];
 const state = () => JSON.stringify(TABLES.map(t => m.db.prepare(`SELECT * FROM ${t}`).all()),
   (_, v) => (typeof v === 'bigint' ? String(v) : v));
-async function refused(args, reason) {
+async function refused(args, reason, act = correct) {
   const before = state();
   let message;
-  await assert.rejects(() => correct(...args), e => { message = e.message; return reason.test(message); });
+  await assert.rejects(() => act(...args), e => { message = e.message; return reason.test(message); });
   assert.ok(state() === before, 'a refused correction changed the database');
   return message;
 }
@@ -65,7 +69,7 @@ test('words that several active lines share are refused with the count, and long
 test('only active lines of the same entity count', async () => {
   const { ids } = await entity('Phase one', 'Phase two', 'Phase three');
   await entity('Phase elsewhere');
-  await m.retractObservation(ids[0]);
+  await retract(ids[0], 'Phase one');
   await correct(ids[1], 'Phase two', 'moved on');
   await correct(ids[2], 'Phase', 'finished');
 });
@@ -245,4 +249,94 @@ test('a direct caller without old_text is refused too', async () => {
   const { ids: [id] } = await entity('direct');
   for (const missing of [undefined, null, 7]) await refused([id, missing], /old_text is required/);
   await assert.rejects(() => m.correctObservation(id, 'new text', 'correction', 'old positional call'), /old_text is required/);
+});
+
+test('retract: the id of the neighbouring line is refused, and the right one returns the retracted line', async () => {
+  const { name, ids: [proof, cost] } = await entity(PROOF, COST);
+  await m.generateKnowledgeGraphChunks();
+  const message = await refused([proof, '대가(반드시 같이 적을 것)'], /Nothing was changed/, retract);
+  assert.ok(message.includes(cost));
+  assert.ok(!message.includes('실측 확증'));
+  assert.deepEqual(await retract(cost, '대가(반드시 같이 적을 것)'), { observation_id: cost, status: 'retracted', content: COST });
+  assert.deepEqual(active(name), [PROOF]);
+  await refused([cost, '대가'], /illegal transition/, retract);
+  await m.restoreObservation(cost, 'restore still takes the id alone');
+  assert.deepEqual(active(name), [PROOF, COST]);
+});
+
+test('retract: shared words are refused, and whole_line reaches one of two identical lines', async () => {
+  const { name, ids } = await imported('same', 'same', 'same but longer');
+  await refused([ids[0], 'same'], /3 active observations/, retract);
+  await retract(ids[0], 'same', true);
+  assert.deepEqual(active(name), ['same', 'same but longer']);
+});
+
+const revisions = async name => (await m.getObservationHistory({ entity_name: name })).roots.flatMap(r => r.revisions.map(v => v.content));
+
+test('purge: the id of the neighbouring line is refused, and the reply never repeats the erased text', async () => {
+  const { name, ids: [proof, cost] } = await entity(PROOF, COST);
+  await m.generateKnowledgeGraphChunks();
+  const message = await refused([proof, '대가(반드시 같이 적을 것)'], /Nothing was changed/, purge);
+  assert.ok(message.includes(cost));
+  assert.ok(!message.includes('실측 확증'));
+  await refused([cost, '대가(반드시', false, 'yes'], /confirm='PURGE'/, purge);
+  assert.deepEqual(await purge(cost, '대가(반드시'), { purged: 1, revisions: [{ observation_id: cost, revision_no: 1, status: 'active' }] });
+  assert.deepEqual(await revisions(name), [PROOF]);
+});
+
+test('purge: every revision of the entity counts, because past ones can be erased too', async () => {
+  const { name, ids: [first, other] } = await imported('phone 010 old', 'phone 010 elsewhere');
+  const second = (await correct(first, 'old', '[2026-01-01] phone 010 new')).observation_id;
+  const third = (await correct(second, 'new', '[2026-01-01] address')).observation_id;
+  await retract(other, 'elsewhere');
+  await refused([second, 'phone 010'], /3 revisions/, purge);             // superseded twice, retracted once, active none
+  await refused([third, 'phone 010 new'], new RegExp(`It is in observation ${second}`), purge);
+  assert.deepEqual(await purge(second, 'phone 010 new'), { purged: 2, revisions: [
+    { observation_id: second, revision_no: 2, status: 'superseded' }, { observation_id: third, revision_no: 3, status: 'active' }] });
+  assert.deepEqual(await purge(other, 'elsewhere'), { purged: 1, revisions: [{ observation_id: other, revision_no: 1, status: 'retracted' }] });
+  assert.deepEqual(await revisions(name), ['phone 010 old']);
+});
+
+test('purge: whole_line tells an older revision from a longer later one', async () => {
+  const { name, ids: [first] } = await imported('phone 010');
+  await correct(first, 'phone', '[2026-01-01] phone 010 again');
+  await refused([first, 'phone 010'], /2 revisions/, purge);
+  assert.equal((await purge(first, 'phone 010', true)).purged, 2);
+  assert.deepEqual(await revisions(name), []);
+  assert.deepEqual(await purge(first, 'phone 010', true), { purged: 0, revisions: [] });   // already gone, as before
+});
+
+test('old retract and purge calls are refused with the missing argument explained', async () => {
+  const { ids: [id] } = await entity('old callers');
+  await refused([id], /old_text is required: .* mean to retract/, retract);
+  await refused([id], /old_text is required: .* mean to erase/, purge);
+  await refused([id, 'reason'], /old_text is required/, (...a) => m.retractObservation(...a));
+  await refused([id, 'PURGE'], /old_text is required/, (...a) => m.purgeObservation(...a));
+
+  const c = client(join(dir, 'stdio-2.db'));
+  try {
+    await c.init();
+    const tools = (await c.ask('tools/list')).result.tools;
+    for (const [name, required] of [['retractObservation', ['observation_id', 'old_text']], ['purgeObservation', ['observation_id', 'old_text', 'confirm']]]) {
+      const { inputSchema } = tools.find(t => t.name === name);
+      assert.deepEqual(inputSchema.required, required);
+      assert.match(inputSchema.properties.whole_line.description, /entire line, exactly as stored/);
+    }
+    for (const name of ['restoreObservation', 'approveObservation', 'declineObservation']) {
+      assert.ok(!('old_text' in tools.find(t => t.name === name).inputSchema.properties), `${name} takes no old_text`);
+    }
+    const [made] = value(await c.call('createEntities', { entities: [{ name: 'Old', entityType: 'CONCEPT', observations: ['port 80', 'port 81'] }] }));
+    const [one, two] = made.observation_ids;
+    const text = async (name, args) => (await c.call(name, args)).result.content[0].text;
+    assert.match(await text('retractObservation', { observation_id: one }), /\{observation_id, old_text, reason\}/);
+    assert.match(await text('purgeObservation', { observation_id: two, confirm: 'PURGE' }), /\{observation_id, old_text, confirm\}/);
+    const gone = value(await c.call('retractObservation', { observation_id: one, old_text: 'port 80' }));
+    assert.equal(gone.status, 'retracted');
+    assert.match(gone.content, /port 80$/);
+    const full = value(await c.call('getObservationHistory', { observation_id: two })).roots[0].revisions[0].content;
+    assert.match(await text('purgeObservation', { observation_id: two, old_text: 'port 81', whole_line: true, confirm: 'PURGE' }), /not exactly the whole text/);
+    const erased = await text('purgeObservation', { observation_id: two, old_text: full, whole_line: true, confirm: 'PURGE' });
+    assert.equal(JSON.parse(erased).purged, 1);
+    assert.ok(!erased.includes('port 81'));
+  } finally { await c.end(); }
 });

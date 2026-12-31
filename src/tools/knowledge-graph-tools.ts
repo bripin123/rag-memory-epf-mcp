@@ -621,10 +621,36 @@ export const updateRelationsTool: ToolDefinition = {
 
 // === OBSERVATION LIFECYCLE TOOLS (v13, spec §6.1 / §6.2) ===
 
+// correct · retract · purge take the same proof that observation_id is the line the caller means (assertMeantLine).
+const meantLineCapability = (kind: string) => ({
+  old_text: { type: 'string', description: `Words from the line you mean, found in no other ${kind} (or its entire text with whole_line)` },
+  whole_line: { type: 'boolean', description: 'true = old_text is the entire line, exactly as stored' },
+});
+const meantLineSchema = (required: string, kind: string) => ({
+  old_text: z.string({ required_error: required, invalid_type_error: required })
+    .describe(`Words from the line you mean, enough to match only that ${kind} of the entity, or its entire text with whole_line`),
+  whole_line: z.boolean()
+    .describe('true = old_text is the entire line, exactly as stored, including its [date]. Needed only when the line has no words of its own')
+    .optional(),
+});
+const meantLineNotes = (verb: string, kind: string) => `
+- (!important!) **old_text proves that observation_id is the line you mean.** Write words you know from the
+  statement you want to ${verb}. Do not copy them from whatever row a lookup returned: if that row is the wrong
+  one, the check can pass and the wrong line is hit
+- (!important!) The call is refused, and nothing changes, when that line does not contain old_text or, unless whole_line
+  is true, when another ${kind} of the entity contains it too. Then use more words
+- (!important!) A line that cannot be quoted at greater length (identical to another line, contained in a longer one, or
+  blank) needs its exact whole text including the leading [date] in old_text, and whole_line: true`;
+const meantLineParameters = (done: string) => `
+- old_text: Words from the line being ${done}, enough to match only that line (string, required). Case, spacing
+  and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless whole_line is true
+- whole_line: true states that old_text is the entire line, exactly as getObservationHistory returns it: [date], spacing
+  and line breaks included (boolean, optional, default false)`;
+
 // 상태 전이 4종은 인자와 형태가 같다. 같은 문장을 네 번 복사하면 한 곳만 고치는
 // drift 가 생기므로 팩토리로 만든다.
 const transitionTool = (a: {
-  verb: string; from: string; to: string; reasonRequired: boolean; extra: string;
+  verb: string; from: string; to: string; reasonRequired: boolean; extra: string; meantLine?: boolean;
 }): ToolDefinition => ({
   capability: {
     description: `${a.verb} an observation revision (${a.from} -> ${a.to})`,
@@ -632,9 +658,10 @@ const transitionTool = (a: {
       type: 'object',
       properties: {
         observation_id: { type: 'string', description: 'The revision to transition' },
+        ...(a.meantLine && meantLineCapability('active line')),
         reason: { type: 'string', description: 'Why this transition happened' },
       },
-      required: a.reasonRequired ? ['observation_id', 'reason'] : ['observation_id'],
+      required: ['observation_id', ...(a.meantLine ? ['old_text'] : []), ...(a.reasonRequired ? ['reason'] : [])],
     },
   },
   description: () => `<description>
@@ -647,7 +674,7 @@ visible through getObservationHistory.
 - (!important!) Only '${a.from}' revisions can be ${a.to === 'active' ? 'moved to active' : a.to}; the transition table rejects anything else
 - (!important!) 'superseded' is terminal - correct it into a new revision instead
 - (!important!) Ordinary search returns only 'active' revisions, so this changes what search sees
-- (!important!) ${a.extra}
+- (!important!) ${a.extra}${a.meantLine ? meantLineNotes('retract', 'active observation') : ''}
 </importantNotes>
 
 <whenToUseThisTool>
@@ -656,11 +683,16 @@ visible through getObservationHistory.
 </whenToUseThisTool>
 
 <parameters>
-- observation_id: The revision id, from addObservations/createEntities or getObservationHistory (string, required)
+- observation_id: The revision id, from addObservations/createEntities or getObservationHistory (string, required)${a.meantLine ? meantLineParameters('retracted') : ''}
 - reason: Why (string, ${a.reasonRequired ? 'required' : 'optional but strongly recommended'})
-</parameters>`,
+</parameters>${a.meantLine ? `
+
+<returns>
+- observation_id, status and content: the retracted line. Check that it is the one you meant; restoreObservation undoes it
+</returns>` : ''}`,
   schema: {
     observation_id: z.string().describe('The observation revision id to transition'),
+    ...(a.meantLine && meantLineSchema(OLD_TEXT_REQUIRED.retract, 'active line')),
     ...(a.reasonRequired
       ? { reason: z.string().describe('Why this transition happened') }
       : { reason: z.string().optional().describe('Why this transition happened') }),
@@ -668,7 +700,7 @@ visible through getObservationHistory.
 });
 
 export const retractObservationTool = transitionTool({
-  verb: 'Retract', from: 'active', to: 'retracted', reasonRequired: false,
+  verb: 'Retract', from: 'active', to: 'retracted', reasonRequired: false, meantLine: true,
   extra: 'Use this when a fact turned out to be wrong or no longer holds and there is no replacement text',
 });
 export const restoreObservationTool = transitionTool({
@@ -693,14 +725,7 @@ this supersedes the old revision so both the mistake and the fix stay retrievabl
 <importantNotes>
 - (!important!) The old revision becomes 'superseded' and the new one becomes 'active'
 - (!important!) The new revision keeps the old one's position in the entity's observation array
-- (!important!) Only an 'active' revision can be corrected
-- (!important!) **old_text proves that observation_id is the line you mean.** Write words you know from the
-  statement you want to fix. Do not copy them from whatever row a lookup returned: if that row is the wrong
-  one, the check can pass and the wrong line is replaced
-- (!important!) The call is refused, and nothing changes, when that line does not contain old_text or,
-  unless whole_line is true, when another active observation of the entity contains it too. Then use more words
-- (!important!) A line that cannot be quoted at greater length (identical to another line, contained in a longer one, or
-  blank) needs its exact whole text including the leading [date] in old_text, and whole_line: true
+- (!important!) Only an 'active' revision can be corrected${meantLineNotes('replace', 'active observation')}
 - (!important!) Ordinary search returns only the new text; the old text is reachable through getObservationHistory
 </importantNotes>
 
@@ -711,11 +736,7 @@ this supersedes the old revision so both the mistake and the fix stay retrievabl
 </whenToUseThisTool>
 
 <parameters>
-- observation_id: The active revision to correct (string, required)
-- old_text: Words from the line being replaced, enough to match only that line (string, required). Case, spacing
-  and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless whole_line is true
-- whole_line: true states that old_text is the entire line, exactly as getObservationHistory returns it: [date], spacing
-  and line breaks included (boolean, optional, default false)
+- observation_id: The active revision to correct (string, required)${meantLineParameters('replaced')}
 - content: The corrected text (string, required)
 - change_kind: 'correction' (it was wrong) or 'world_change' (it stopped being true). Default 'correction'
 - reason: Why (string, optional but strongly recommended)
@@ -737,8 +758,7 @@ export const correctObservationTool: ToolDefinition = {
       type: 'object',
       properties: {
         observation_id: { type: 'string', description: 'The active revision to correct' },
-        old_text: { type: 'string', description: 'Words from the line being replaced, found in no other active line (or its entire text with whole_line)' },
-        whole_line: { type: 'boolean', description: 'true = old_text is the entire line, exactly as stored' },
+        ...meantLineCapability('active line'),
         content: { type: 'string', description: 'The corrected text' },
         change_kind: { type: 'string', description: "'correction' or 'world_change'" },
         reason: { type: 'string', description: 'Why this correction happened' },
@@ -749,11 +769,7 @@ export const correctObservationTool: ToolDefinition = {
   description: correctObservationDescription,
   schema: {
     observation_id: z.string().describe('The active observation revision to correct'),
-    old_text: z.string({ required_error: OLD_TEXT_REQUIRED, invalid_type_error: OLD_TEXT_REQUIRED })
-      .describe('Words from the line you mean to replace, enough to match only that line of the entity, or its entire text with whole_line'),
-    whole_line: z.boolean()
-      .describe('true = old_text is the entire line, exactly as stored, including its [date]. Needed only when the line has no words of its own')
-      .optional(),
+    ...meantLineSchema(OLD_TEXT_REQUIRED.correct, 'active line'),
     content: z.string().describe('The corrected observation text'),
     change_kind: z.enum(['correction', 'world_change']).optional()
       .describe("'correction' = it was wrong; 'world_change' = it stopped being true. Default 'correction'"),
@@ -769,7 +785,9 @@ root. History is gone afterwards - there is no undo.
 <importantNotes>
 - (!important!) **retractObservation is almost always what you want.** It hides the fact from
   search while keeping the record
-- (!important!) You must pass confirm='PURGE'; any other value refuses
+- (!important!) You must pass confirm='PURGE'; any other value refuses${meantLineNotes('purge', 'revision')}
+- (!important!) Every revision of the entity counts here, past and retracted ones too. Choose words that are not themselves
+  private where you can
 - (!important!) This is a **suffix purge**: purging revision 2 of a 3-revision chain removes 3 then 2
 - (!important!) The root row is kept so the observation's array position stays reserved
 - (!important!) Events for purged revisions are removed too
@@ -781,9 +799,14 @@ root. History is gone afterwards - there is no undo.
 </whenToUseThisTool>
 
 <parameters>
-- observation_id: The revision to purge from (string, required)
+- observation_id: The revision to purge from (string, required)${meantLineParameters('purged')}
 - confirm: Must be exactly 'PURGE' (string, required)
-</parameters>`;
+</parameters>
+
+<returns>
+- purged: How many revisions were erased
+- revisions: { observation_id, revision_no, status } of each, oldest first. Their text is not repeated
+</returns>`;
 
 export const purgeObservationTool: ToolDefinition = {
   capability: {
@@ -792,14 +815,16 @@ export const purgeObservationTool: ToolDefinition = {
       type: 'object',
       properties: {
         observation_id: { type: 'string', description: 'The revision to purge from' },
+        ...meantLineCapability('revision'),
         confirm: { type: 'string', description: "Must be exactly 'PURGE'" },
       },
-      required: ['observation_id', 'confirm'],
+      required: ['observation_id', 'old_text', 'confirm'],
     },
   },
   description: purgeObservationDescription,
   schema: {
     observation_id: z.string().describe('The observation revision to purge from'),
+    ...meantLineSchema(OLD_TEXT_REQUIRED.purge, 'revision'),
     confirm: z.literal('PURGE').describe("Must be exactly 'PURGE' - this destroys history"),
   },
   annotations: { destructiveHint: true },

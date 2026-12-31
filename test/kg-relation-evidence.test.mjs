@@ -141,7 +141,7 @@ try {
   await m.createEntities([{ name: 'State Holder', entityType: 'NOTE', observations: [`${D}to be retracted`, `${D}to be corrected`] }]);
   const [oRet, oCor] = all(`SELECT observation_id FROM entity_observations WHERE entity_id = ? ORDER BY projection_order`, eid('State Holder')).map(r => r.observation_id);
   const retRef = obsRef(oRet);
-  await m.retractObservation(oRet, 'test');
+  await m.retractObservation({ observation_id: oRet, old_text: 'to be retracted', reason: 'test' });
   await rejectsZeroWrites('retracted observation', [{ relationship_id: R1, evidence: [retRef] }], 'observation-not-active');
   const oldRef = obsRef(oCor);
   const oCor2 = (await m.correctObservation({ observation_id: oCor, old_text: 'to be corrected', content: `${D}corrected text` })).observation_id;

@@ -239,7 +239,7 @@ try {
     m.embeddingCache.clear();
     return tryEmbed.call(m, ...args);
   };
-  await m.retractObservation(beforeSwap.observation_ids[0]);
+  await m.retractObservation({ observation_id: beforeSwap.observation_ids[0], old_text: beforeSwap.observations[0] });
   m.gate.embedFn = embed;
   assert.ok(snapshot() === replacement, 'owner was captured after the transaction');
 
@@ -263,7 +263,7 @@ try {
         return value;
       };
     }
-    await m.retractObservation(race.observation_ids[0]);
+    await m.retractObservation({ observation_id: race.observation_ids[0], old_text: race.observations[0] });
   } finally {
     delete m.observationOwner;
     delete m.entityInputHash;
@@ -279,7 +279,7 @@ try {
     m.gate.embedFn = async text => {
       m.gate.embedFn = embed;
       during = m.coordinator.coverage().entity.verified;
-      await second.retractObservation(item.observation_ids[0]);
+      await second.retractObservation({ observation_id: item.observation_ids[0], old_text: item.observations[0] });
       fresh = snapshot();
       if (fail) throw new Error('late model failure');
       return embed(text);

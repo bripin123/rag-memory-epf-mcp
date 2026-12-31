@@ -138,7 +138,7 @@ try {
   });
   // retract (then restore so the observation can be cited again)
   await writerCase('retractObservation', {
-    act: async () => { await m.retractObservation(obsLike('Inv Target', 'zqxnewfact74').observation_id, 'test'); },
+    act: async () => { await m.retractObservation({ observation_id: obsLike('Inv Target', 'zqxnewfact74').observation_id, old_text: 'zqxnewfact74', reason: 'test' }); },
     after: async () => { const o = one(`SELECT observation_id FROM entity_observations WHERE content LIKE '%zqxnewfact74%' AND status = 'retracted'`); if (o) await m.restoreObservation(o.observation_id, 'back'); } });
   // restore / approve / decline: generation only cites ACTIVE revisions, and these events never apply to
   // an active one (lifecycle.ts:119-125), so the cited state is planted with raw SQL to prove each
@@ -153,7 +153,7 @@ try {
   // purge; a purged reference is rejected on re-generation
   { let stale;
     await writerCase('purgeObservation', {
-      act: async () => { const w = obsLike('Inv Witness', 'zqxwitness72'); stale = obsRef(w); await m.purgeObservation(w.observation_id, 'PURGE'); },
+      act: async () => { const w = obsLike('Inv Witness', 'zqxwitness72'); stale = obsRef(w); await m.purgeObservation({ observation_id: w.observation_id, old_text: 'zqxwitness72', confirm: 'PURGE' }); },
       after: async () => {
         await assert.rejects(() => m.generateRelationEvidenceChunks([{ relationship_id: REL, evidence: [stale] }], F), (e) => e.code === 'unknown-observation');
         console.log('  PASS purged reference rejected on regeneration');

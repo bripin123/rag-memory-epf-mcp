@@ -32,7 +32,7 @@ import { getAllMCPTools, validateToolArgs } from './src/tools/tool-registry.js';
 // Import migration system
 import { MigrationManager } from './src/migrations/migration-manager.js';
 import { rebuildProjection, deleteStaleKgChunks, deleteKgRelationshipChunks, deleteKgChunkRows, refreshKgRelationshipConfidence } from './src/observations/projection.js';
-import { addRevision, correctRevision, transitionStatus, linkSources,
+import { addRevision, assertMeantLine, correctRevision, transitionStatus, linkSources,
          nextProjectionOrder, OLD_TEXT_REQUIRED, type SourceInput } from './src/observations/lifecycle.js';
 import { getObservationHistory, type HistorySelection, entityIdForName, assertEntityIdentity, resolveEntityId, assertIdentityText } from './src/observations/history.js';
 import { kgComparisonValue, captureKgEmbedInput, parseEvidenceMetadata, fingerprintFromMetadata, sha256Utf8,
@@ -1826,7 +1826,7 @@ export class RAGKnowledgeGraphManager {
   }): Promise<{ observation_id: string; replaced: { observation_id: string; content: string } }> {
     if (!this.db) throw new Error('Database not initialized');
     // Direct callers skip the tool schema, and an old positional call lands here with nothing set.
-    if (typeof oldText !== 'string') throw new Error(OLD_TEXT_REQUIRED);
+    if (typeof oldText !== 'string') throw new Error(OLD_TEXT_REQUIRED.correct);
     const row = this.db.prepare(`SELECT entity_id FROM entity_observations WHERE observation_id = ?`)
       .get(observationId) as { entity_id: string } | undefined;
     if (!row) throw new Error(`observation ${observationId} not found`);
@@ -1850,34 +1850,42 @@ export class RAGKnowledgeGraphManager {
   private async _transition(
     observationId: string,
     event: 'retract' | 'restore' | 'approve' | 'decline',
-    reason?: string
-  ): Promise<void> {
+    reason?: string,
+    meant?: { oldText: string; wholeLine: boolean }
+  ): Promise<string> {
     if (!this.db) throw new Error('Database not initialized');
     const row = this.db.prepare(`SELECT entity_id FROM entity_observations WHERE observation_id = ?`)
       .get(observationId) as { entity_id: string } | undefined;
     if (!row) throw new Error(`observation ${observationId} not found`);
     const ts = new Date().toISOString();
     let owner: string;
+    let content = '';
     this.mutateEntityAndInvalidate(row.entity_id, (kg) => {
       owner = this.observationOwner(observationId, row.entity_id);
       const cited = kg.collect([observationId]);
-      transitionStatus(this.db!, { observationId, event, reason: reason ?? null, ts });
+      ({ content } = transitionStatus(this.db!, { observationId, event, reason: reason ?? null, ts, meant }));
       kg.mark(cited);
     });
     await this.tryEmbedEntity(row.entity_id, 'bulk', owner!);
+    return content;
   }
 
-  async retractObservation(observationId: string, reason?: string): Promise<void> {
-    return this._transition(observationId, 'retract', reason);
+  async retractObservation({ observation_id, old_text, whole_line, reason }: {
+    observation_id: string; old_text: string; whole_line?: boolean; reason?: string;
+  }): Promise<{ observation_id: string; status: 'retracted'; content: string }> {
+    if (typeof old_text !== 'string') throw new Error(OLD_TEXT_REQUIRED.retract);
+    const content = await this._transition(observation_id, 'retract', reason,
+      { oldText: old_text, wholeLine: whole_line === true });
+    return { observation_id, status: 'retracted', content };
   }
   async restoreObservation(observationId: string, reason?: string): Promise<void> {
-    return this._transition(observationId, 'restore', reason);
+    await this._transition(observationId, 'restore', reason);
   }
   async approveObservation(observationId: string, reason?: string): Promise<void> {
-    return this._transition(observationId, 'approve', reason);
+    await this._transition(observationId, 'approve', reason);
   }
   async declineObservation(observationId: string, reason: string): Promise<void> {
-    return this._transition(observationId, 'decline', reason);
+    await this._transition(observationId, 'decline', reason);
   }
 
   // DESTRUCTIVE. Physically removes revisions (and their sources via CASCADE).
@@ -1894,8 +1902,14 @@ export class RAGKnowledgeGraphManager {
   // The root row is always kept: its projection_order stays reserved, because
   // reusing an order would make a later restore/approve fail on the
   // active-order index.
-  async purgeObservation(observationId: string, confirm: string): Promise<{ purged: number }> {
+  //
+  // The reply names the erased revisions but not their text: text erased for legal or privacy
+  // reasons must not come back through the caller's transcript.
+  async purgeObservation({ observation_id: observationId, old_text: oldText, whole_line: wholeLine, confirm }: {
+    observation_id: string; old_text: string; whole_line?: boolean; confirm: string;
+  }): Promise<{ purged: number; revisions: Array<{ observation_id: string; revision_no: number; status: string }> }> {
     if (!this.db) throw new Error('Database not initialized');
+    if (typeof oldText !== 'string') throw new Error(OLD_TEXT_REQUIRED.purge);
     if (confirm !== 'PURGE') {
       throw new Error(
         `purgeObservation refused: pass confirm='PURGE' to physically delete a revision. ` +
@@ -1904,18 +1918,21 @@ export class RAGKnowledgeGraphManager {
     const row = this.db.prepare(
       `SELECT entity_id, root_id, revision_no FROM entity_observations WHERE observation_id = ?`)
       .get(observationId) as { entity_id: string; root_id: string; revision_no: number } | undefined;
-    if (!row) return { purged: 0 };
+    if (!row) return { purged: 0, revisions: [] };
 
     let purged = 0;
+    let revisions: Array<{ observation_id: string; revision_no: number; status: string }> = [];
     let owner: string;
     this.mutateEntityAndInvalidate(row.entity_id, (kg) => {
       owner = this.observationOwner(observationId, row.entity_id);
+      assertMeantLine(this.db!, { observation_id: observationId, entity_id: row.entity_id }, oldText, wholeLine === true, 'all');
       // newest-first so each DELETE has no successor referencing it
       const victims = this.db!.prepare(
-        `SELECT observation_id FROM entity_observations
+        `SELECT observation_id, revision_no, status FROM entity_observations
          WHERE root_id = ? AND revision_no >= ?
          ORDER BY revision_no DESC`
-      ).all(row.root_id, row.revision_no) as Array<{ observation_id: string }>;
+      ).all(row.root_id, row.revision_no) as typeof revisions;
+      revisions = [...victims].reverse();
       const cited = kg.collect(victims.map(v => v.observation_id));
       for (const v of victims) {
         this.db!.prepare(
@@ -1928,7 +1945,7 @@ export class RAGKnowledgeGraphManager {
       return purged > 0;
     });
     await this.tryEmbedEntity(row.entity_id, 'bulk', owner!);
-    return { purged };
+    return { purged, revisions };
   }
 
   // spec §6.2: 과거 판본은 여기서만 나온다. 일반 검색은 active 만 반환한다.
@@ -2051,7 +2068,7 @@ export class RAGKnowledgeGraphManager {
   // text changed but the vector was never regenerated) — fixed via
   // tryEmbedEntity, which also covers the not-ready dirty contract.
   // DEPRECATED shim (v13, one version only). Content-addressed deletion cannot
-  // express "which revision" — use retractObservation(observation_id) instead.
+  // express "which revision" — use retractObservation instead.
   // Semantics: exact-string match against ACTIVE revisions -> soft retract.
   //
   // The whole call is one transaction and ambiguity is judged before any
@@ -2117,7 +2134,7 @@ export class RAGKnowledgeGraphManager {
     if (ambiguous.length > 0) {
       throw new Error(
         `AMBIGUOUS_OBSERVATION_MATCH: ${ambiguous.length} item(s) matched multiple active ` +
-        `revisions; 0 mutations were applied. Use retractObservation(observation_id) instead. ` +
+        `revisions; 0 mutations were applied. Use retractObservation with observation_id, the whole text as old_text and whole_line: true instead. ` +
         `Conflicts: ${JSON.stringify(ambiguous)}`);
     }
 
@@ -5952,8 +5969,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
       case "correctObservation":
         return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.correctObservation(validatedArgs as any), null, 2) }] };
       case "retractObservation":
-        await ragKgManager.retractObservation((validatedArgs as any).observation_id as string, (validatedArgs as any).reason);
-        return { content: [{ type: "text", text: JSON.stringify({ observation_id: (validatedArgs as any).observation_id, status: 'retracted' }, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.retractObservation(validatedArgs as any), null, 2) }] };
       case "restoreObservation":
         await ragKgManager.restoreObservation((validatedArgs as any).observation_id as string, (validatedArgs as any).reason);
         return { content: [{ type: "text", text: JSON.stringify({ observation_id: (validatedArgs as any).observation_id, status: 'active' }, null, 2) }] };
@@ -5964,7 +5980,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
         await ragKgManager.declineObservation((validatedArgs as any).observation_id as string, (validatedArgs as any).reason as string);
         return { content: [{ type: "text", text: JSON.stringify({ observation_id: (validatedArgs as any).observation_id, status: 'retracted' }, null, 2) }] };
       case "purgeObservation":
-        return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.purgeObservation((validatedArgs as any).observation_id as string, (validatedArgs as any).confirm as string), null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.purgeObservation(validatedArgs as any), null, 2) }] };
       case "getObservationHistory":
         return { content: [{ type: "text", text: JSON.stringify(await ragKgManager.getObservationHistory({
           entity_name: (validatedArgs as any).entity_name,

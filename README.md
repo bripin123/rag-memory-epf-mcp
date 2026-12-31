@@ -54,11 +54,11 @@ Place this `.mcp.json` in each project folder with its own `DB_FILE_PATH`. Each 
 | Tool | Description | Annotation |
 |------|------------|------------|
 | `correctObservation` | Supersede a revision with corrected text, keeping the old one. `old_text` must match only that line, or be its whole text with `whole_line` | |
-| `retractObservation` | `active` → `retracted` (hidden from search, kept in history) | |
+| `retractObservation` | `active` → `retracted` (hidden from search, kept in history). Takes the same `old_text` | |
 | `restoreObservation` | `retracted` → `active` | |
 | `approveObservation` | `provisional` → `active` | |
 | `declineObservation` | `provisional` → `retracted` (reason required) | |
-| `purgeObservation` | Physically delete a revision and its successors (`confirm='PURGE'`) | destructive |
+| `purgeObservation` | Physically delete a revision and its successors (`confirm='PURGE'`). `old_text` must match only that revision | destructive |
 | `getObservationHistory` | Every revision, status, provenance and event | read-only |
 
 ### Document Pipeline (9)
@@ -197,10 +197,13 @@ external check. Older engines ignore these options.
 
 ### Unreleased
 
-- **Breaking:** `correctObservation` requires `old_text`, words from the observation you mean to replace. The correction is refused, and nothing changes, when the observation named by `observation_id` does not contain them or, unless `whole_line` is true, when another active observation of the same entity contains them too. Before this, any valid id was accepted: a correction meant for one line replaced the line before it, without an error, and the wrong line stayed active for five months.
-- A call without `old_text` gets an error that says what to add. Composed and decomposed text (NFC/NFD) match each other; case, spacing and line breaks count. A line identical to another, or contained in a longer one, is corrected by passing its exact whole text and `whole_line: true`; there, Unicode form counts too.
-- **Added:** the reply has `replaced`, the id and full text of the old line, next to the new `observation_id`.
-- Database schema remains v14 and the tool count stays at 38. See [updating](docs/UPDATING.md).
+- **Breaking: three calls need a new argument.** `correctObservation`, `retractObservation` and `purgeObservation` now require `old_text`, words from the line you mean. Stored prompts and procedures that call them have to change together with the engine: this version refuses the old calls, and older versions refuse `old_text`. The error for an old call says what to add.
+- **Why:** any valid `observation_id` used to be accepted. A correction meant for one line replaced the line before it, without an error, and the wrong line stayed active for five months.
+- The call is refused, and nothing changes, when the line named by `observation_id` does not contain `old_text` or, unless `whole_line` is true, when another line of the same entity contains it too. Correct and retract compare the active observations. Purge compares every revision, because it can erase past ones and has no undo.
+- A line identical to another, or contained in a longer one, is reached by passing its exact whole text and `whole_line: true`.
+- Composed and decomposed text (NFC/NFD) match each other, except with `whole_line`. Case, spacing and line breaks count.
+- **Added:** replies show what was hit. Correct returns `replaced` with the old line, retract returns the `content` of the retracted line, and purge lists the id, number and status of each erased revision. Purge leaves the text out, so erased private text does not come back through the reply.
+- `restoreObservation`, `approveObservation`, `declineObservation` and `deleteObservations` are called as before. Database schema remains v14 and the tool count stays at 38. See [updating](docs/UPDATING.md).
 
 ### v6.4.11 (2026-12-31)
 
@@ -531,7 +534,7 @@ ids, provenance, and a status, and `entities.observations` becomes a projection 
 the `active` revisions.
 
 - **Corrections keep the previous revision.** `correctObservation(observation_id, content, change_kind, reason)`
-  (later versions also require `old_text`)
+  (since v6.5.0 also `old_text`)
   marks the old revision `superseded` and inserts a new one that inherits its position in the array,
   so a correction does not reorder anything.
 - **Search returns `active` revisions only.** A retracted or superseded fact stops coming back from
@@ -547,12 +550,12 @@ the `active` revisions.
   Unknown provenance is zero source rows — the engine does not invent one.
 - **`observation_ids`**: `addObservations` and `createEntities` return ids aligned 1:1 with the input,
   `null` where no revision was created (dedup or source-only).
-- **`purgeObservation(observation_id, 'PURGE')`** physically deletes, as a suffix purge from the
+- **`purgeObservation(observation_id, 'PURGE')`** (since v6.5.0 also `old_text`) physically deletes, as a suffix purge from the
   target to the newest revision of that root. It is separate, explicit, and almost never what you want.
 - **⚠️ BREAKING**: `deleteObservations` is deprecated. It now performs a soft **retract** instead of
   a delete, and a batch where any item matches two or more active revisions **aborts with zero
   mutations** — v3.6 deleted every duplicate and carried on, but a machine cannot tell which
-  revision was meant. Use `retractObservation(observation_id)` to say which one.
+  revision was meant. Use `retractObservation` to say which one.
 - Migration to v13 writes a recovery point first (`<db>.v12.bak`) using the SQLite Online Backup API,
   and verifies it — `quick_check` plus FTS5's own `integrity-check`, because a snapshot can be
   structurally valid and still have a broken full-text index. **An existing one is never

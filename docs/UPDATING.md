@@ -117,32 +117,43 @@ the next start becomes a clean download owner.
 once active tool calls have finished and queued output has been written. An idle
 server exits immediately.
 
-## Unreleased (schema v14, unchanged): `correctObservation` requires `old_text`
+## Unreleased (schema v14, unchanged): correct, retract and purge require `old_text`
 
-No migration and no re-embedding. Restart the MCP client so that it loads the new version and its tool schema, and
-update every stored prompt or procedure that calls `correctObservation`.
+**The way you call three tools changes.** No migration and no re-embedding, but every stored prompt or procedure that
+calls `correctObservation`, `retractObservation` or `purgeObservation` has to be updated together with the engine. This
+version refuses calls without `old_text`; an older engine refuses `old_text` as an unknown argument. Restart the MCP
+client so that it loads the new version and its tool schema.
 
 ```json
 {"observation_id": "…", "old_text": "listens on port 80", "content": "The server listens on port 81", "reason": "verified"}
+{"observation_id": "…", "old_text": "listens on port 80", "reason": "the server is gone"}
+{"observation_id": "…", "old_text": "listens on port 80", "confirm": "PURGE"}
 ```
 
-- `old_text` is a piece of the line you mean to replace. Write it from the statement you want to fix, not by copying
-  the row a lookup returned. If the lookup returned the wrong row, its own text can pass the check.
-- Case, spacing and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless `whole_line`
-  is true.
+- `old_text` is a piece of the line you mean. Write it from the statement you want to change, not by copying the row a
+  lookup returned. If the lookup returned the wrong row, its own text can pass the check.
 - The call is refused, and nothing changes, when that line does not contain `old_text` or, unless `whole_line` is true, when
-  another active observation of the entity contains it too. Use more words.
+  another line of the entity contains it too. Use more words.
+- Correct and retract compare the active observations. Purge compares every revision, past and retracted ones included, so
+  the words also have to tell the revisions of one line apart.
 - If the line has no words of its own (it is identical to another line, contained in a longer one, or blank), pass its whole
   text exactly as `getObservationHistory` returns it, with the leading `[date]`, and add `"whole_line": true`. Between
   identical lines, `observation_id` decides.
+- Case, spacing and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless `whole_line`
+  is true.
 - `old_text` needs at least one letter. Punctuation, numbers or the `[date]` label alone are refused without `whole_line`.
-- Words shared by two lines point to one line once another session has corrected the other. Read `replaced` in the reply.
-- The reply is `{observation_id, replaced: {observation_id, content}}`. `replaced` is the old line. If it is not the one
-  you meant, correct the new `observation_id` back to that text. Text without a leading `[date]` gets today's.
-- A call without `old_text` fails with an error that explains the argument. An older engine rejects `old_text` as an
-  unknown argument, so procedures and engine have to change together.
+- Words shared by two lines point to one line once another session has changed the other. Read the reply.
 
-To go back, pin `rag-memory-epf-mcp@6.4.11` and remove `old_text` and `whole_line` from the calls. The database needs no change.
+Replies:
+
+- Correct: `{observation_id, replaced: {observation_id, content}}`. If `replaced` is not the line you meant, correct the new
+  `observation_id` back to that text. Text without a leading `[date]` gets today's.
+- Retract: `{observation_id, status, content}`. `restoreObservation` undoes it.
+- Purge: `{purged, revisions: [{observation_id, revision_no, status}]}`, oldest first. The erased text is not repeated. There
+  is no undo.
+
+To go back, pin `rag-memory-epf-mcp@6.4.11` and remove `old_text` and `whole_line` from the calls. The database needs no
+change.
 
 ## v6.4.11 (schema v14, unchanged): pick observations from a long history
 

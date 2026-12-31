@@ -79,21 +79,29 @@ export function addRevision(db: Database.Database, a: {
   return obsId;
 }
 
-export const OLD_TEXT_REQUIRED =
-  'old_text is required: words from the observation you mean to replace, such as the text you searched for. ' +
-  'Nothing was changed. The correction goes through only if observation_id points to an active observation ' +
-  'containing those words and no other active observation of the entity contains them. ' +
-  'Call again with {observation_id, old_text, content, change_kind, reason}.';
+const oldTextRequired = (verb: string, kind: string, args: string) =>
+  `old_text is required: words from the observation you mean to ${verb}, such as the text you searched for. ` +
+  `Nothing was changed. The call goes through only if those words are in the ${kind} that observation_id points to ` +
+  `and in no other ${kind} of the entity. Call again with {${args}}.`;
+export const OLD_TEXT_REQUIRED = {
+  correct: oldTextRequired('replace', 'active observation', 'observation_id, old_text, content, change_kind, reason'),
+  retract: oldTextRequired('retract', 'active observation', 'observation_id, old_text, reason'),
+  purge: oldTextRequired('erase', 'revision', 'observation_id, old_text, confirm'),
+};
 
 // 번호만으로는 호출자가 뜻한 줄인지 알 수 없다. 2026-08-01 에 바로 앞줄의 번호로 고친 것이 오류 없이 저장돼
-// 다섯 달 동안 드러나지 않았다. 그래서 고치려는 줄의 말을 함께 받아 번호와 맞춰 본다.
+// 다섯 달 동안 드러나지 않았다. 그래서 뜻한 줄의 말을 함께 받아 번호와 맞춰 본다(correct · retract · purge).
 // 오류에 번호가 가리키는 줄의 글을 싣지 않는다: 호출자가 그 글을 베껴 다시 부르면 이 확인이 뜻을 잃는다.
 //
 // 줄 전체와 같다는 이유로 조용히 통과시키지 않는다. 짧은 줄이 긴 줄에 통째로 들어 있으면 검색(limit 1)이 짧은 줄의
 // 번호를 주고, 긴 줄을 뜻한 호출이 그대로 통과한다. 더 길게 적을 수 없는 줄(똑같은 줄·긴 줄에 든 줄·빈 줄)은
-// 호출자가 whole_line 으로 「그 줄은 이 글이 전부」라고 밝혀야 고친다.
-function assertMeantLine(db: Database.Database, target: { observation_id: string; entity_id: string },
-                         oldText: string, wholeLine: boolean): void {
+// 호출자가 whole_line 으로 「그 줄은 이 글이 전부」라고 밝혀야 한다.
+//
+// among = 견줄 범위. correct·retract 는 살아 있는 줄만 다루므로 'active'. purge 는 지난 판본도 지우고 되돌릴 수 없으므로
+// 'all' = entity 의 모든 판본이다. 같은 줄의 다른 판본도 세어, 어느 판본부터 지울지까지 말로 가리게 한다.
+export function assertMeantLine(db: Database.Database, target: { observation_id: string; entity_id: string },
+                                oldText: string, wholeLine: boolean, among: 'active' | 'all' = 'active'): void {
+  const kind = among === 'active' ? 'active observation' : 'revision';
   // 글자(letter)가 하나도 없으면 어느 줄인지 말해 주지 않는다. 날짜 머리말은 엔진이 붙인 표시라서 치지 않는다.
   if (!wholeLine && !/\p{L}/u.test(stripDatePrefix(oldText.trim()))) {
     throw new Error('old_text must contain words of the observation itself: blank text, punctuation, numbers or the ' +
@@ -102,7 +110,7 @@ function assertMeantLine(db: Database.Database, target: { observation_id: string
   }
 
   const rows = db.prepare(`SELECT observation_id, content FROM entity_observations
-                           WHERE entity_id = ? AND status = 'active'`).all(target.entity_id) as
+                           WHERE entity_id = ? AND (? = 'all' OR status = 'active')`).all(target.entity_id, among) as
     Array<{ observation_id: string; content: string }>;
   const given = oldText.normalize('NFC');
   // 견주는 대상은 머리말까지 포함한 줄 전체다. 머리말을 떼고 견주면 거기 적힌 말이 겹쳐도 못 본다.
@@ -114,18 +122,18 @@ function assertMeantLine(db: Database.Database, target: { observation_id: string
 
   if (!matches.includes(target.observation_id)) {
     const where = matches.length === 0
-      ? 'No active observation of this entity matches. Read the line with getObservationHistory({observation_id}) ' +
+      ? `No ${kind} of this entity matches. Read the line with getObservationHistory({observation_id}) ` +
         'and check that it is the one you mean before you call again.'
       : matches.length === 1
         ? `It is in observation ${matches[0]}. If that is the one you mean, call again with that observation_id.`
-        : `It is in ${matches.length} other active observations. ` +
+        : `It is in ${matches.length} other ${kind}s. ` +
           (wholeLine ? 'Call again with the observation_id of the one you mean.'
             : 'Use more words from the one you mean to find its observation_id.');
     throw new Error(`old_text is not ${wholeLine ? 'exactly the whole text (with its leading [date], spacing and line breaks) of' : 'in'} observation ` +
       `${target.observation_id}. Nothing was changed. ${where}`);
   }
   if (!wholeLine && matches.length > 1) {
-    throw new Error(`old_text is in ${matches.length} active observations of this entity, so it does not show which one ` +
+    throw new Error(`old_text is in ${matches.length} ${kind}s of this entity, so it does not show which one ` +
       'you mean. Nothing was changed. Use more words from the one you mean. Only if that line says nothing more, pass its ' +
       'whole text including the leading [date] and whole_line: true.');
   }
@@ -181,11 +189,13 @@ const ALLOWED: Record<ObsStatus, Array<{ to: ObsStatus; event: 'retract' | 'rest
 export function transitionStatus(db: Database.Database, a: {
   observationId: string; event: 'retract' | 'restore' | 'approve' | 'decline';
   reason?: string | null; actor?: string | null; ts: string;
-}): void {
+  // retract 의 호출자가 뜻한 줄. deleteObservations 는 글로 줄을 찾았으므로 넘기지 않는다.
+  meant?: { oldText: string; wholeLine: boolean };
+}): { content: string } {
   const cur = db.prepare(
-    `SELECT observation_id, root_id, entity_id, status FROM entity_observations WHERE observation_id = ?`
+    `SELECT observation_id, root_id, entity_id, status, content FROM entity_observations WHERE observation_id = ?`
   ).get(a.observationId) as { observation_id: string; root_id: string;
-                              entity_id: string; status: ObsStatus } | undefined;
+                              entity_id: string; status: ObsStatus; content: string } | undefined;
   if (!cur) throw new Error(`observation ${a.observationId} not found`);
 
   const allowed = (ALLOWED[cur.status] ?? []).find(x => x.event === a.event);
@@ -196,10 +206,12 @@ export function transitionStatus(db: Database.Database, a: {
         ? " — 'superseded' is terminal; create a new revision instead"
         : ''));
   }
+  if (a.meant) assertMeantLine(db, cur, a.meant.oldText, a.meant.wholeLine);
 
   db.prepare(`UPDATE entity_observations SET status = ? WHERE observation_id = ?`)
     .run(allowed.to, cur.observation_id);
   recordEvent(db, { rootId: cur.root_id, event: a.event, fromId: cur.observation_id,
                     toId: cur.observation_id, reason: a.reason ?? null,
                     actor: a.actor ?? null, ts: a.ts });
+  return { content: cur.content };
 }

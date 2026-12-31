@@ -139,13 +139,13 @@ rmSync(dir, { recursive: true, force: true });
     ['correction', 'world_change'], 'ZodEnum lost its values in the advertised schema');
   assert.deepEqual(byName.purgeObservation.inputSchema.properties.confirm.enum, ['PURGE'],
     'ZodLiteral lost its value in the advertised schema');
-  assert.deepEqual(byName.purgeObservation.inputSchema.required.sort(), ['confirm', 'observation_id'],
-    'purgeObservation must require both args');
+  assert.deepEqual(byName.purgeObservation.inputSchema.required.sort(), ['confirm', 'observation_id', 'old_text'],
+    'purgeObservation must require its three args');
   assert.deepEqual(byName.getObservationHistory.inputSchema.required, [],
     'getObservationHistory selectors are all optional (one-of is enforced at runtime)');
   assert.deepEqual(byName.declineObservation.inputSchema.required.sort(), ['observation_id', 'reason'],
     'declineObservation must require a reason');
-  assert.deepEqual(byName.retractObservation.inputSchema.required, ['observation_id'],
+  assert.deepEqual(byName.retractObservation.inputSchema.required, ['observation_id', 'old_text'],
     'retractObservation reason is optional');
 
   // nested strict 도 광고돼야 한다. importGraph.data 는 런타임에서 unknown 키를

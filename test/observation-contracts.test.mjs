@@ -81,7 +81,7 @@ async function freshManager() {
   assert.deepEqual(Object.keys(all), ['roots'], 'no filter = the response is unchanged');
   const idOf = text => all.roots.flatMap(r => r.revisions).find(v => v.content.endsWith(text)).observation_id;
   await mgr.correctObservation({ observation_id: idOf('Status: one'), old_text: 'Status: one', content: 'Status: one fixed', change_kind: 'world_change', reason: 'later' });
-  await mgr.retractObservation(idOf('note b'), 'gone');
+  await mgr.retractObservation({ observation_id: idOf('note b'), old_text: 'note b', reason: 'gone' });
   // 'Status: one' 은 배열에서 앞자리지만 고친 판본은 나중에 적혔다 = 자리 순서가 아니라 적힌 순서로 고르는지 가른다
   const texts = h => h.roots.map(r => r.revisions.map(v => v.content.replace(/^\[[^\]]*\] /, '')));
   const get = sel => mgr.getObservationHistory({ entity_name: 'Many', ...sel });
@@ -524,14 +524,14 @@ console.log('  OK: import invalidates derived state (merge true/false, non-empty
 
   // v3.6 의 index 기반 지정이 조용히 무시되면 호출자는 엉뚱한 revision 이
   // 처리됐다는 사실을 모른다 (spec T6, advisor beta 발견 4-1)
-  assert.throws(() => validateToolArgs('retractObservation', { observation_id: 'x', index: 0 }),
+  assert.throws(() => validateToolArgs('retractObservation', { observation_id: 'x', old_text: 'y', index: 0 }),
     /unrecognized|unknown/i, 'old index field must be rejected, not stripped');
   assert.throws(() => validateToolArgs('correctObservation',
     { observation_id: 'x', old_text: 'z', content: 'y', observation_index: 0 }),
     /unrecognized|unknown/i, 'old observation_index must be rejected');
   // 정상 인자는 통과한다 (strict 가 정상 경로를 막지 않는다)
-  assert.deepEqual(validateToolArgs('retractObservation', { observation_id: 'x' }),
-    { observation_id: 'x' }, 'strict must not reject a valid call');
+  assert.deepEqual(validateToolArgs('retractObservation', { observation_id: 'x', old_text: 'y' }),
+    { observation_id: 'x', old_text: 'y' }, 'strict must not reject a valid call');
 
   assert.throws(() => getObservationHistory(db, { entity_name: 'Hist', root_id: 'missing' }),
     /exactly one selector/i,
