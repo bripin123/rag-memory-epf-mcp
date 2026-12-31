@@ -141,7 +141,7 @@ client so that it loads the new version and its tool schema.
   identical lines, `observation_id` decides.
 - Case, spacing and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless `whole_line`
   is true.
-- `old_text` needs at least one letter. Punctuation, numbers or the `[date]` label alone are refused without `whole_line`.
+- `old_text` needs at least one letter. Blank text, punctuation, numbers or a date alone are refused without `whole_line`.
 - Words shared by two lines point to one line once another session has changed the other. Read the reply.
 
 Replies:
@@ -149,7 +149,7 @@ Replies:
 - Correct: `{observation_id, replaced: {observation_id, content}}`. If `replaced` is not the line you meant, correct the new
   `observation_id` back to that text. Text without a leading `[date]` gets today's.
 - Retract: `{observation_id, status, content}`. `restoreObservation` undoes it.
-- Purge: `{purged, revisions: [{observation_id, revision_no, status}]}`, oldest first. The erased text is not repeated. There
+- Purge: `{purged, revisions: [{revision_no, status}]}`, oldest first. The erased text is not repeated. There
   is no undo.
 
 To go back, pin `rag-memory-epf-mcp@6.4.11` and remove `old_text` and `whole_line` from the calls. The database needs no

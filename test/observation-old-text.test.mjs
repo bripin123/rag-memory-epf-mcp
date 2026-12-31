@@ -115,15 +115,15 @@ test('same words under two dates: the date tells them apart', async () => {
 
 test('blank text, punctuation, numbers and dates identify nothing', async () => {
   const { ids: [id] } = await entity('[2026-01-01] a line. With 1 dot');
-  for (const nothing of ['', ' \n\t', '.', '1', '2026-01-01', '[2026-01-01]', '[2026-01-01 note] ']) {
+  for (const nothing of ['', ' \n\t', '.', '1', '2026-01-01', '[2026-01-01]']) {
     await refused([id, nothing], /old_text must contain words/);
   }
 });
 
 test('a line that is nothing but its date label can still be corrected', async () => {
-  const { name, ids: [id] } = await entity('[2026-01-01 note]');
-  assert.match(await refused([id, '[2026-01-01 note]'], /old_text must contain words/), /whole_line: true/);
-  await correct(id, '[2026-01-01 note]', '[2026-01-01] text', true);
+  const { name, ids: [id] } = await imported('[2026-01-01]');
+  assert.match(await refused([id, '[2026-01-01]'], /old_text must contain words/), /whole_line: true/);
+  await correct(id, '[2026-01-01]', '[2026-01-01] text', true);
   assert.deepEqual(active(name), ['[2026-01-01] text']);
 });
 
@@ -190,7 +190,17 @@ test('Hangul form does not decide the match', async () => {
     await correct(id, '고치는 장치'.normalize(given));
   }
   const { ids: [id] } = await entity('각도'.normalize('NFD'));
-  await refused([id, '가'], /no active observation/i);              // a syllable is not half of another one
+  for (const form of ['NFC', 'NFD']) await refused([id, '가'.normalize(form)], /no active observation/i);   // a syllable is not half of another one
+  const { ids: [diagonal, price] } = await imported('대각선 방향'.normalize('NFD'), '대가 둘'.normalize('NFD'));
+  for (const act of [correct, retract, purge]) await refused([diagonal, '대가'.normalize('NFD')], new RegExp(`It is in observation ${price}`), act);
+});
+
+test('text or an id cut inside a character is refused', async () => {
+  const { ids: [id] } = await entity('비용🐬');
+  for (const act of [correct, retract, purge]) {
+    await refused([id, '비용🐱'.slice(0, -1)], /cut inside a character/, act);
+    await refused([`${id}\ud800`, '비용'], /invalid_observation_id/, act);
+  }
 });
 
 test('spacing counts: a neighbour never stands in for a line another session already corrected', async () => {
@@ -280,7 +290,7 @@ test('purge: the id of the neighbouring line is refused, and the reply never rep
   assert.ok(message.includes(cost));
   assert.ok(!message.includes('실측 확증'));
   await refused([cost, '대가(반드시', false, 'yes'], /confirm='PURGE'/, purge);
-  assert.deepEqual(await purge(cost, '대가(반드시'), { purged: 1, revisions: [{ observation_id: cost, revision_no: 1, status: 'active' }] });
+  assert.deepEqual(await purge(cost, '대가(반드시'), { purged: 1, revisions: [{ revision_no: 1, status: 'active' }] });
   assert.deepEqual(await revisions(name), [PROOF]);
 });
 
@@ -292,8 +302,8 @@ test('purge: every revision of the entity counts, because past ones can be erase
   await refused([second, 'phone 010'], /3 revisions/, purge);             // superseded twice, retracted once, active none
   await refused([third, 'phone 010 new'], new RegExp(`It is in observation ${second}`), purge);
   assert.deepEqual(await purge(second, 'phone 010 new'), { purged: 2, revisions: [
-    { observation_id: second, revision_no: 2, status: 'superseded' }, { observation_id: third, revision_no: 3, status: 'active' }] });
-  assert.deepEqual(await purge(other, 'elsewhere'), { purged: 1, revisions: [{ observation_id: other, revision_no: 1, status: 'retracted' }] });
+    { revision_no: 2, status: 'superseded' }, { revision_no: 3, status: 'active' }] });
+  assert.deepEqual(await purge(other, 'elsewhere'), { purged: 1, revisions: [{ revision_no: 1, status: 'retracted' }] });
   assert.deepEqual(await revisions(name), ['phone 010 old']);
 });
 
@@ -304,6 +314,32 @@ test('purge: whole_line tells an older revision from a longer later one', async 
   assert.equal((await purge(first, 'phone 010', true)).purged, 2);
   assert.deepEqual(await revisions(name), []);
   assert.deepEqual(await purge(first, 'phone 010', true), { purged: 0, revisions: [] });   // already gone, as before
+});
+
+test('purge: the chain is read under the write lock, so a swap before it cannot redirect the deletion', async () => {
+  const { name, ids: [meant, other] } = await imported('erase me', 'keep me');
+  const dump = await m.exportGraph();
+  const rows = dump.entity_observations.filter(o => [meant, other].includes(o.observation_id));
+  const [a, b] = [meant, other].map(id => rows.find(o => o.observation_id === id));
+  const place = o => ({ root_id: o.root_id, projection_order: o.projection_order });
+  const swapped = {
+    entities: dump.entities.filter(e => e.name === name),
+    observation_roots: dump.observation_roots.filter(r => r.entity_id === a.entity_id),
+    entity_observations: [{ ...a, ...place(b) }, { ...b, ...place(a) }],
+  };
+  const locked = m.mutateEntityAndInvalidate;
+  m.mutateEntityAndInvalidate = function (...args) {      // another session gets the lock first
+    delete m.mutateEntityAndInvalidate;
+    m.db.prepare('DELETE FROM entities WHERE id = ?').run(a.entity_id);
+    for (const [table, list] of Object.entries(swapped)) for (const row of list) {
+      const keys = Object.keys(row).filter(k => m.db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(k));
+      m.db.prepare(`INSERT INTO ${table} (${keys}) VALUES (${keys.map(() => '?')})`)
+        .run(...keys.map(k => (row[k] !== null && typeof row[k] === 'object' ? JSON.stringify(row[k]) : row[k])));
+    }
+    return locked.apply(m, args);
+  };
+  await purge(meant, 'erase me');
+  assert.deepEqual(await revisions(name), ['keep me']);
 });
 
 test('old retract and purge calls are refused with the missing argument explained', async () => {
@@ -334,9 +370,11 @@ test('old retract and purge calls are refused with the missing argument explaine
     assert.equal(gone.status, 'retracted');
     assert.match(gone.content, /port 80$/);
     const full = value(await c.call('getObservationHistory', { observation_id: two })).roots[0].revisions[0].content;
+    assert.match(await text('retractObservation', { observation_id: two, old_text: 'port 81', whole_line: true }), /not exactly the whole text/);
+    assert.equal(value(await c.call('retractObservation', { observation_id: two, old_text: full, whole_line: true })).content, full);
     assert.match(await text('purgeObservation', { observation_id: two, old_text: 'port 81', whole_line: true, confirm: 'PURGE' }), /not exactly the whole text/);
     const erased = await text('purgeObservation', { observation_id: two, old_text: full, whole_line: true, confirm: 'PURGE' });
-    assert.equal(JSON.parse(erased).purged, 1);
+    assert.deepEqual(JSON.parse(erased), { purged: 1, revisions: [{ revision_no: 1, status: 'retracted' }] });
     assert.ok(!erased.includes('port 81'));
   } finally { await c.end(); }
 });

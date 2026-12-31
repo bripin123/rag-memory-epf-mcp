@@ -1827,6 +1827,7 @@ export class RAGKnowledgeGraphManager {
     if (!this.db) throw new Error('Database not initialized');
     // Direct callers skip the tool schema, and an old positional call lands here with nothing set.
     if (typeof oldText !== 'string') throw new Error(OLD_TEXT_REQUIRED.correct);
+    assertIdentityText(observationId, 'observation_id');
     const row = this.db.prepare(`SELECT entity_id FROM entity_observations WHERE observation_id = ?`)
       .get(observationId) as { entity_id: string } | undefined;
     if (!row) throw new Error(`observation ${observationId} not found`);
@@ -1874,6 +1875,7 @@ export class RAGKnowledgeGraphManager {
     observation_id: string; old_text: string; whole_line?: boolean; reason?: string;
   }): Promise<{ observation_id: string; status: 'retracted'; content: string }> {
     if (typeof old_text !== 'string') throw new Error(OLD_TEXT_REQUIRED.retract);
+    assertIdentityText(observation_id, 'observation_id');
     const content = await this._transition(observation_id, 'retract', reason,
       { oldText: old_text, wholeLine: whole_line === true });
     return { observation_id, status: 'retracted', content };
@@ -1903,36 +1905,40 @@ export class RAGKnowledgeGraphManager {
   // reusing an order would make a later restore/approve fail on the
   // active-order index.
   //
-  // The reply names the erased revisions but not their text: text erased for legal or privacy
-  // reasons must not come back through the caller's transcript.
+  // The reply gives the number and status of each erased revision, not its text or id: text erased for
+  // legal or privacy reasons must not come back through the caller's transcript, and an imported id
+  // can be any string.
   async purgeObservation({ observation_id: observationId, old_text: oldText, whole_line: wholeLine, confirm }: {
     observation_id: string; old_text: string; whole_line?: boolean; confirm: string;
-  }): Promise<{ purged: number; revisions: Array<{ observation_id: string; revision_no: number; status: string }> }> {
+  }): Promise<{ purged: number; revisions: Array<{ revision_no: number; status: string }> }> {
     if (!this.db) throw new Error('Database not initialized');
     if (typeof oldText !== 'string') throw new Error(OLD_TEXT_REQUIRED.purge);
+    assertIdentityText(observationId, 'observation_id');
     if (confirm !== 'PURGE') {
       throw new Error(
         `purgeObservation refused: pass confirm='PURGE' to physically delete a revision. ` +
         `This destroys history — retractObservation() is almost always what you want.`);
     }
     const row = this.db.prepare(
-      `SELECT entity_id, root_id, revision_no FROM entity_observations WHERE observation_id = ?`)
-      .get(observationId) as { entity_id: string; root_id: string; revision_no: number } | undefined;
+      `SELECT entity_id FROM entity_observations WHERE observation_id = ?`)
+      .get(observationId) as { entity_id: string } | undefined;
     if (!row) return { purged: 0, revisions: [] };
 
     let purged = 0;
-    let revisions: Array<{ observation_id: string; revision_no: number; status: string }> = [];
+    let revisions: Array<{ revision_no: number; status: string }> = [];
     let owner: string;
     this.mutateEntityAndInvalidate(row.entity_id, (kg) => {
       owner = this.observationOwner(observationId, row.entity_id);
       assertMeantLine(this.db!, { observation_id: observationId, entity_id: row.entity_id }, oldText, wholeLine === true, 'all');
-      // newest-first so each DELETE has no successor referencing it
+      // newest-first so each DELETE has no successor referencing it. The chain is resolved here, under
+      // the write lock: another session can move the id to a different chain before it.
       const victims = this.db!.prepare(
-        `SELECT observation_id, revision_no, status FROM entity_observations
-         WHERE root_id = ? AND revision_no >= ?
-         ORDER BY revision_no DESC`
-      ).all(row.root_id, row.revision_no) as typeof revisions;
-      revisions = [...victims].reverse();
+        `SELECT v.observation_id, v.revision_no, v.status FROM entity_observations v
+         JOIN entity_observations t ON t.root_id = v.root_id AND v.revision_no >= t.revision_no
+         WHERE t.observation_id = ?
+         ORDER BY v.revision_no DESC`
+      ).all(observationId) as Array<{ observation_id: string; revision_no: number; status: string }>;
+      revisions = victims.map(({ revision_no, status }) => ({ revision_no, status })).reverse();
       const cited = kg.collect(victims.map(v => v.observation_id));
       for (const v of victims) {
         this.db!.prepare(

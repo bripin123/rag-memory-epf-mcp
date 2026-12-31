@@ -338,7 +338,7 @@ write. An id alone replaced the neighbouring line once (2026-08-01) and nothing 
 of the line the id points to: a caller that copies it back passes the check with the wrong line. A line with no words
 of its own needs an explicit `whole_line`; accepting it silently let the short one of two overlapping lines be
 replaced. Correct and retract compare active lines. Purge compares every revision of the entity, because it can erase
-past ones and has no undo, and its reply leaves the erased text out. See `test/observation-old-text.test.mjs`.
+past ones and has no undo, and its reply leaves the erased text and ids out. See `test/observation-old-text.test.mjs`.
 
 **Dedup adds evidence, not revisions.** If the date-stripped content already exists as an `active`
 revision, do not insert; link the incoming sources to the existing `observation_id` and push `null`

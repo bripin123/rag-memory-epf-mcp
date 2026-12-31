@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { stripDatePrefix } from './date-prefix.js';
 
 export type ObsStatus = 'active' | 'superseded' | 'retracted' | 'provisional';
 export type ObsEvent = 'add' | 'correct' | 'retract' | 'restore' | 'approve' | 'decline' | 'import';
@@ -102,10 +101,14 @@ export const OLD_TEXT_REQUIRED = {
 export function assertMeantLine(db: Database.Database, target: { observation_id: string; entity_id: string },
                                 oldText: string, wholeLine: boolean, among: 'active' | 'all' = 'active'): void {
   const kind = among === 'active' ? 'active observation' : 'revision';
-  // 글자(letter)가 하나도 없으면 어느 줄인지 말해 주지 않는다. 날짜 머리말은 엔진이 붙인 표시라서 치지 않는다.
-  if (!wholeLine && !/\p{L}/u.test(stripDatePrefix(oldText.trim()))) {
-    throw new Error('old_text must contain words of the observation itself: blank text, punctuation, numbers or the ' +
-      '[date] label alone do not identify it. Nothing was changed. If the line you mean has nothing else, pass its ' +
+  // 짝 잃은 서로게이트는 어떤 저장된 글과도 같지 않은데, 이모지 앞 반쪽만으로 다른 이모지에 걸린다.
+  if (/[\uD800-\uDFFF]/u.test(oldText)) {
+    throw new Error('old_text is cut inside a character. Nothing was changed. Pass whole characters.');
+  }
+  // 글자(letter)가 하나도 없으면(빈 말·부호·숫자·날짜) 어느 줄인지 말해 주지 않는다.
+  if (!wholeLine && !/\p{L}/u.test(oldText)) {
+    throw new Error('old_text must contain words of the observation itself: blank text, punctuation, numbers or a ' +
+      'date alone do not identify it. Nothing was changed. If the line you mean has nothing else, pass its ' +
       'whole text and whole_line: true.');
   }
 
@@ -113,11 +116,9 @@ export function assertMeantLine(db: Database.Database, target: { observation_id:
                            WHERE entity_id = ? AND (? = 'all' OR status = 'active')`).all(target.entity_id, among) as
     Array<{ observation_id: string; content: string }>;
   const given = oldText.normalize('NFC');
-  // 견주는 대상은 머리말까지 포함한 줄 전체다. 머리말을 떼고 견주면 거기 적힌 말이 겹쳐도 못 본다.
-  // 공백 차이는 봐주지 않는다. 봐주면 뜻한 줄이 이미 고쳐져 없을 때 공백만 다른 옆줄이 통과한다. 한글 자모 표기(NFC/NFD)만
-  // 같게 보되, getObservationHistory 의 contains 가 찾는 줄(적힌 그대로)도 빠짐없이 센다.
-  const matches = rows.filter(({ content }) => wholeLine ? content === oldText
-    : content.includes(oldText) || content.normalize('NFC').includes(given))
+  // 견주는 대상은 날짜 머리말까지 포함한 줄 전체다. 머리말을 떼고 견주면 거기 적힌 말이 겹쳐도 못 본다.
+  // 공백 차이는 봐주지 않는다. 봐주면 뜻한 줄이 이미 고쳐져 없을 때 공백만 다른 옆줄이 통과한다.
+  const matches = rows.filter(({ content }) => wholeLine ? content === oldText : content.normalize('NFC').includes(given))
     .map(r => r.observation_id);
 
   if (!matches.includes(target.observation_id)) {
@@ -132,8 +133,12 @@ export function assertMeantLine(db: Database.Database, target: { observation_id:
     throw new Error(`old_text is not ${wholeLine ? 'exactly the whole text (with its leading [date], spacing and line breaks) of' : 'in'} observation ` +
       `${target.observation_id}. Nothing was changed. ${where}`);
   }
-  if (!wholeLine && matches.length > 1) {
-    throw new Error(`old_text is in ${matches.length} ${kind}s of this entity, so it does not show which one ` +
+  // 겹치는 줄을 셀 때는 적힌 그대로 맞는 줄도 센다 = getObservationHistory 의 contains 가 찾는 줄을 빠뜨리지 않는다.
+  // 통과 여부에는 쓰지 않는다: 풀어 쓴 자모끼리는 「대가」가 「대각선」의 앞부분과 맞는다.
+  const shared = wholeLine ? 1 : rows.filter(({ observation_id, content }) =>
+    matches.includes(observation_id) || content.includes(oldText)).length;
+  if (shared > 1) {
+    throw new Error(`old_text is in ${shared} ${kind}s of this entity, so it does not show which one ` +
       'you mean. Nothing was changed. Use more words from the one you mean. Only if that line says nothing more, pass its ' +
       'whole text including the leading [date] and whole_line: true.');
   }

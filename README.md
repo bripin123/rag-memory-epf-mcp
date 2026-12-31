@@ -202,7 +202,8 @@ external check. Older engines ignore these options.
 - The call is refused, and nothing changes, when the line named by `observation_id` does not contain `old_text` or, unless `whole_line` is true, when another line of the same entity contains it too. Correct and retract compare the active observations. Purge compares every revision, because it can erase past ones and has no undo.
 - A line identical to another, or contained in a longer one, is reached by passing its exact whole text and `whole_line: true`.
 - Composed and decomposed text (NFC/NFD) match each other, except with `whole_line`. Case, spacing and line breaks count.
-- **Added:** replies show what was hit. Correct returns `replaced` with the old line, retract returns the `content` of the retracted line, and purge lists the id, number and status of each erased revision. Purge leaves the text out, so erased private text does not come back through the reply.
+- **Fixed:** purge looked up the revision chain before taking the write lock, so an import running at the same moment could redirect it to another line.
+- **Added:** replies show what was hit. Correct returns `replaced` with the old line, retract returns the `content` of the retracted line, and purge lists the number and status of each erased revision. Purge leaves the text out, so erased private text does not come back through the reply.
 - `restoreObservation`, `approveObservation`, `declineObservation` and `deleteObservations` are called as before. Database schema remains v14 and the tool count stays at 38. See [updating](docs/UPDATING.md).
 
 ### v6.4.11 (2026-12-31)

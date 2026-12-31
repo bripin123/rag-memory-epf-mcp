@@ -805,7 +805,7 @@ root. History is gone afterwards - there is no undo.
 
 <returns>
 - purged: How many revisions were erased
-- revisions: { observation_id, revision_no, status } of each, oldest first. Their text is not repeated
+- revisions: { revision_no, status } of each, oldest first. Their text is not repeated
 </returns>`;
 
 export const purgeObservationTool: ToolDefinition = {
