@@ -86,7 +86,7 @@ test('a line contained in a longer one: the search returns the short line, and i
   const message = await refused([short, SHORT], /2 active observations/);      // the caller meant the longer line
   assert.match(message, /whole_line: true/);
   const { observation_id: longer } = await correct(long, '재시작 1회', '[2026-08-01] 대가: 색인 1회와 재시작 2회');
-  await refused([longer, SHORT, 'x', true], /not the whole text/);
+  await refused([longer, SHORT, 'x', true], /not exactly the whole text/);
   await correct(short, SHORT, '[2026-08-01] 대가: 색인 2회', true);             // and the short line is still correctable
   assert.deepEqual(active(name), ['[2026-08-01] 대가: 색인 1회와 재시작 2회', '[2026-08-01] 대가: 색인 2회']);
 });
@@ -158,23 +158,15 @@ test('words inside a leading bracket count, whatever separates them', async () =
   }
 });
 
-test('whole_line prefers the line with exactly that text over one that differs only in spacing', async () => {
-  const { ids: [spaced, broken] } = await imported('같은 줄', '같은\n줄');
-  await refused([spaced, '같은\n줄', 'x', true], new RegExp(`It is in observation ${broken}`));
-  await correct(broken, '같은\n줄', 'x', true);
-  await correct(spaced, ' 같은  줄 ', 'y', true);                    // no exact line: spacing does not matter
-});
-
-test('whole_line never lets the id pick between lines whose texts differ', async () => {
-  const { ids: [broken, wide] } = await imported('[2026-08-01] 검증\n2회', '[2026-08-01] 검증  2회');
-  for (const id of [broken, wide]) {
-    await refused([id, '[2026-08-01] 검증 2회', 'x', true], /2 active observations that differ only in spacing or Unicode form/);
-  }
-  const { ids: [nfd] } = await imported('각도'.normalize('NFD'), '각도'.normalize('NFC'));
-  await refused([nfd, '각도'.normalize('NFC'), 'x', true], /Nothing was changed/);
-  await correct(nfd, '각도'.normalize('NFD'), 'x', true);
-  await correct(broken, '[2026-08-01] 검증\n2회', 'x', true);
+test('whole_line means exactly the stored text: spacing and Unicode form count', async () => {
+  const { ids: [broken, wide, nfd] } = await imported('[2026-08-01] 검증\n2회', '[2026-08-01] 검증  2회', '각도'.normalize('NFD'));
+  for (const id of [broken, wide]) await refused([id, '[2026-08-01] 검증 2회', 'x', true], /not exactly the whole text/);
+  await refused([nfd, '각도'.normalize('NFC'), 'x', true], /not exactly the whole text/);
+  await refused([wide, '[2026-08-01] 검증\n2회', 'x', true], new RegExp(`It is in observation ${broken}`));
+  await correct(broken, '[2026-08-01] 검증\n2회', 'another session was first', true);
+  await refused([wide, '[2026-08-01] 검증\n2회', 'x', true], /no active observation/i);   // the line meant is gone: no stand-in
   await correct(wide, '[2026-08-01] 검증  2회', 'y', true);
+  await correct(nfd, '각도'.normalize('NFD'), 'z', true);
 });
 
 test('whole_line is only the boolean true, also for a direct caller', async () => {
@@ -210,7 +202,7 @@ test('an old caller can repair its call from the error alone', async () => {
     await c.init();
     const listed = (await c.ask('tools/list')).result.tools.find(t => t.name === 'correctObservation');
     assert.ok(listed.inputSchema.required.includes('old_text'));
-    assert.match(listed.inputSchema.properties.whole_line.description, /entire line/);
+    assert.match(listed.inputSchema.properties.whole_line.description, /entire line, exactly as stored/);
     const [made] = value(await c.call('createEntities', { entities: [{ name: 'Old', entityType: 'CONCEPT', observations: ['port 80'] }] }));
     const old = { observation_id: made.observation_ids[0], content: 'port 81', change_kind: 'correction', reason: 'typo' };
     const history = async () => value(await c.call('getObservationHistory', { entity_name: 'Old' }));
@@ -228,7 +220,7 @@ test('an old caller can repair its call from the error alone', async () => {
     assert.equal((await history()).roots[0].revisions[1].observation_id, fixed.observation_id);
     // whole_line survives the MCP boundary: a part of the line is refused, the entire line passes
     const whole = { observation_id: fixed.observation_id, content: 'port 82', whole_line: true };
-    assert.match((await c.call('correctObservation', { ...whole, old_text: 'port 81' })).result.content[0].text, /not the whole text/);
+    assert.match((await c.call('correctObservation', { ...whole, old_text: 'port 81' })).result.content[0].text, /not exactly the whole text/);
     const full = (await history()).roots[0].revisions[1].content;
     assert.equal(value(await c.call('correctObservation', { ...whole, old_text: full })).replaced.content, full);
   } finally { await c.end(); }

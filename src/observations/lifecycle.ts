@@ -109,11 +109,9 @@ function assertMeantLine(db: Database.Database, target: { observation_id: string
     Array<{ observation_id: string; content: string }>;
   const given = words(oldText);
   // 견주는 대상은 머리말까지 포함한 줄 전체다. 머리말을 떼고 견주면 거기 적힌 말이 겹쳐도 못 본다.
-  let found = rows.filter(({ content }) => wholeLine ? words(content) === given : words(content).includes(given));
-  // 공백·유니코드 표기만 다른 줄이 함께 맞으면 글자까지 같은 쪽이 호출자가 뜻한 줄이다. 그런 줄이 없으면 아래에서
-  // 거절한다. 번호가 고르는 것은 글자까지 똑같은 줄 사이에서만이다.
-  if (wholeLine && found.some(r => r.content === oldText)) found = found.filter(r => r.content === oldText);
-  const matches = found.map(r => r.observation_id);
+  // whole_line 은 저장된 글과 글자까지 같아야 한다. 공백 차이를 봐주면 뜻한 줄이 이미 고쳐져 없을 때 비슷한 옆줄이 통과한다.
+  const matches = rows.filter(({ content }) => wholeLine ? content === oldText : words(content).includes(given))
+    .map(r => r.observation_id);
 
   if (!matches.includes(target.observation_id)) {
     const where = matches.length === 0
@@ -124,17 +122,13 @@ function assertMeantLine(db: Database.Database, target: { observation_id: string
         : `It is in ${matches.length} other active observations. ` +
           (wholeLine ? 'Call again with the observation_id of the one you mean.'
             : 'Use more words from the one you mean to find its observation_id.');
-    throw new Error(`old_text is not ${wholeLine ? 'the whole text (including its leading [date]) of' : 'in'} observation ` +
+    throw new Error(`old_text is not ${wholeLine ? 'exactly the whole text (with its leading [date], spacing and line breaks) of' : 'in'} observation ` +
       `${target.observation_id}. Nothing was changed. ${where}`);
   }
   if (!wholeLine && matches.length > 1) {
     throw new Error(`old_text is in ${matches.length} active observations of this entity, so it does not show which one ` +
       'you mean. Nothing was changed. Use more words from the one you mean. Only if that line says nothing more, pass its ' +
       'whole text including the leading [date] and whole_line: true.');
-  }
-  if (wholeLine && new Set(found.map(r => r.content)).size > 1) {
-    throw new Error(`old_text matches ${matches.length} active observations that differ only in spacing or Unicode form. ` +
-      'Nothing was changed. Pass the text of the one you mean exactly as getObservationHistory returns it.');
   }
 }
 

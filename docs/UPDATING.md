@@ -131,8 +131,8 @@ update every stored prompt or procedure that calls `correctObservation`.
 - The call is refused, and nothing changes, when that line does not contain `old_text` or, unless `whole_line` is true, when
   another active observation of the entity contains it too. Use more words.
 - If the line has no words of its own (it is identical to another line, contained in a longer one, or blank), pass its whole
-  text including the leading `[date]` and add `"whole_line": true`. Between identical lines, `observation_id` decides.
-  If lines differ only in spacing or Unicode form, pass the exact text.
+  text exactly as `getObservationHistory` returns it, with the leading `[date]`, and add `"whole_line": true`. Between
+  identical lines, `observation_id` decides.
 - `old_text` needs at least one letter. Punctuation, numbers or the `[date]` label alone are refused without `whole_line`.
 - The reply is `{observation_id, replaced: {observation_id, content}}`. `replaced` is the old line. If it is not the one
   you meant, correct the new `observation_id` back to that text. Text without a leading `[date]` gets today's.
