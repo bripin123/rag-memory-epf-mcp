@@ -91,45 +91,50 @@ const words = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim();
 // 번호만으로는 호출자가 뜻한 줄인지 알 수 없다. 2026-08-01 에 바로 앞줄의 번호로 고친 것이 오류 없이 저장돼
 // 다섯 달 동안 드러나지 않았다. 그래서 고치려는 줄의 말을 함께 받아 번호와 맞춰 본다.
 // 오류에 번호가 가리키는 줄의 글을 싣지 않는다: 호출자가 그 글을 베껴 다시 부르면 이 확인이 뜻을 잃는다.
+//
+// 줄 전체와 같다는 이유로 조용히 통과시키지 않는다. 짧은 줄이 긴 줄에 통째로 들어 있으면 검색(limit 1)이 짧은 줄의
+// 번호를 주고, 긴 줄을 뜻한 호출이 그대로 통과한다. 더 길게 적을 수 없는 줄(똑같은 줄·긴 줄에 든 줄·빈 줄)은
+// 호출자가 whole_line 으로 「그 줄은 이 글이 전부」라고 밝혀야 고친다.
 function assertMeantLine(db: Database.Database, target: { observation_id: string; entity_id: string },
-                         oldText: string): void {
-  if (typeof oldText !== 'string') throw new Error(OLD_TEXT_REQUIRED);
+                         oldText: string, wholeLine: boolean): void {
   const given = words(oldText);
-  const rows = (db.prepare(`SELECT observation_id, content FROM entity_observations
-                            WHERE entity_id = ? AND status = 'active'`).all(target.entity_id) as
-    Array<{ observation_id: string; content: string }>).map(r => ({ id: r.observation_id, text: words(r.content) }));
-
-  // 줄 전체를 그대로 적었으면 번호가 정한다. 똑같은 줄이 둘이거나 더 긴 줄에 통째로 들어 있는 줄도 고칠 수 있어야 한다.
-  if (given && rows.some(r => r.id === target.observation_id && r.text === given)) return;
-
-  if (!/[\p{L}\p{N}]/u.test(stripDatePrefix(given))) {
+  // 날짜 머리말은 원문에서 가른다. 줄바꿈을 공백으로 바꾼 뒤에 가르면 본문이 머리말로 읽힐 수 있다.
+  const withoutDate = (s: string) => words(stripDatePrefix(s));
+  const dated = parseDatePrefix(oldText.trim()) !== null;
+  if (!wholeLine && !/[\p{L}\p{N}]/u.test(withoutDate(oldText.trim()))) {
     throw new Error('old_text must contain words of the observation itself: blank text, punctuation or the [date] ' +
-      'label alone does not identify it. Nothing was changed.');
+      'label alone does not identify it. Nothing was changed. If the line you mean has nothing else, pass its whole ' +
+      'text and whole_line: true.');
   }
-  // 날짜 머리말은 엔진이 붙인 표시라서, 호출자가 머리말까지 적었을 때만 견준다.
-  const dated = parseDatePrefix(given) !== null;
-  const matches = rows.filter(r => (dated ? r.text : stripDatePrefix(r.text)).includes(given)).map(r => r.id);
+
+  const rows = db.prepare(`SELECT observation_id, content FROM entity_observations
+                           WHERE entity_id = ? AND status = 'active'`).all(target.entity_id) as
+    Array<{ observation_id: string; content: string }>;
+  // 머리말은 엔진이 붙인 표시라서, 호출자가 머리말까지 적었을 때만 견준다.
+  const matches = rows.filter(({ content }) => wholeLine ? words(content) === given
+    : (dated ? words(content) : withoutDate(content)).includes(given)).map(r => r.observation_id);
 
   if (!matches.includes(target.observation_id)) {
     const where = matches.length === 0
-      ? 'No active observation of this entity contains it. Read the line with getObservationHistory({observation_id}) ' +
+      ? 'No active observation of this entity matches. Read the line with getObservationHistory({observation_id}) ' +
         'and check that it is the one you mean before you call again.'
       : matches.length === 1
         ? `It is in observation ${matches[0]}. If that is the one you mean, call again with that observation_id.`
         : `It is in ${matches.length} other active observations. Use more words from the one you mean to find its observation_id.`;
-    throw new Error(`old_text is not in observation ${target.observation_id}. Nothing was changed. ${where}`);
+    throw new Error(`old_text is not ${wholeLine ? 'the whole text (including its leading [date]) of' : 'in'} observation ` +
+      `${target.observation_id}. Nothing was changed. ${where}`);
   }
-  if (matches.length > 1) {
+  if (!wholeLine && matches.length > 1) {
     throw new Error(`old_text is in ${matches.length} active observations of this entity, so it does not show which one ` +
-      'you mean. Nothing was changed. Use more words from the one you mean, up to its whole text including the leading ' +
-      '[date]. With the whole text, observation_id decides between identical lines.');
+      'you mean. Nothing was changed. Use more words from the one you mean. Only if that line says nothing more, pass its ' +
+      'whole text including the leading [date] and whole_line: true.');
   }
 }
 
 // §4.4 복합 전이: ①구 active -> superseded ②신규 revision -> active ③correct event.
 // 셋이 한 트랜잭션 안에서 일어나야 한다 — 호출자가 mutateEntityAndInvalidate 로 감싼다.
 export function correctRevision(db: Database.Database, a: {
-  observationId: string; oldText: string; content: string;
+  observationId: string; oldText: string; wholeLine?: boolean; content: string;
   changeKind: 'correction' | 'world_change';
   reason?: string | null; actor?: string | null; ts: string;
 }): { observationId: string; replaced: string } {
@@ -144,7 +149,7 @@ export function correctRevision(db: Database.Database, a: {
   if (!cur) throw new Error(`observation ${a.observationId} not found`);
   if (cur.status !== 'active')
     throw new Error(`cannot correct an observation in status '${cur.status}' — only 'active' (spec §4.4)`);
-  assertMeantLine(db, cur, a.oldText);
+  assertMeantLine(db, cur, a.oldText, a.wholeLine ?? false);
 
   const newId = randomUUID();
   // ① 구 행을 먼저 superseded 로. active-per-root 부분 UNIQUE 때문에 순서가 계약이다.

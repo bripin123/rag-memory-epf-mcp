@@ -19,8 +19,8 @@ async function entity(...observations) {
 }
 const active = name => m.db.prepare(`SELECT o.content FROM entity_observations o JOIN entities e ON e.id = o.entity_id
   WHERE e.name = ? AND o.status = 'active' ORDER BY o.projection_order`).pluck().all(name);
-const correct = (observation_id, old_text, content = 'corrected') =>
-  m.correctObservation({ observation_id, old_text, content });
+const correct = (observation_id, old_text, content = 'corrected', whole_line) =>
+  m.correctObservation({ observation_id, old_text, content, whole_line });
 
 // Everything a correction can touch: revisions, events, projection, vectors, KG chunks, search index.
 const TABLES = ['entities', 'observation_roots', 'entity_observations', 'observation_sources', 'observation_events',
@@ -78,12 +78,25 @@ test('success returns the replaced line in full next to the new id', async () =>
   assert.deepEqual(row, { content: '[2026-01-02] the server listens on port 81', status: 'active' });
 });
 
-test('identical lines, and a line contained in a longer one, can still be corrected by quoting the whole line', async () => {
-  const { name, ids } = await entity('[2026-01-01] keep', '[2026-01-01] drop', '[2026-01-01] keep going');
-  await correct(ids[1], 'drop', '[2026-01-01] keep');               // now two identical lines, both inside the third
-  await refused([ids[0], 'keep'], /3 active observations/);
-  await correct(ids[0], '[2026-01-01] keep', '[2026-01-01] first');
-  assert.deepEqual(active(name), ['[2026-01-01] first', '[2026-01-01] keep', '[2026-01-01] keep going']);
+test('a line contained in a longer one: the search returns the short line, and its words alone do not pass', async () => {
+  const SHORT = '[2026-08-01] 대가: 색인 1회', LONG = '[2026-08-01] 대가: 색인 1회와 재시작 1회';
+  const { name, ids: [long, short] } = await entity(LONG, SHORT);
+  const found = await m.getObservationHistory({ entity_name: name, status: 'active', contains: SHORT, limit: 1 });
+  assert.equal(found.roots[0].revisions[0].observation_id, short);
+  const message = await refused([short, SHORT], /2 active observations/);      // the caller meant the longer line
+  assert.match(message, /whole_line: true/);
+  const { observation_id: longer } = await correct(long, '재시작 1회', '[2026-08-01] 대가: 색인 1회와 재시작 2회');
+  await refused([longer, SHORT, 'x', true], /not the whole text/);
+  await correct(short, SHORT, '[2026-08-01] 대가: 색인 2회', true);             // and the short line is still correctable
+  assert.deepEqual(active(name), ['[2026-08-01] 대가: 색인 1회와 재시작 2회', '[2026-08-01] 대가: 색인 2회']);
+});
+
+test('with whole_line, observation_id decides between identical lines', async () => {
+  const { name, ids } = await entity('[2026-01-01] keep', '[2026-01-01] drop');
+  await correct(ids[1], 'drop', '[2026-01-01] keep');
+  await refused([ids[0], '[2026-01-01] keep'], /2 active observations/);
+  await correct(ids[0], '[2026-01-01] keep', '[2026-01-01] first', true);
+  assert.deepEqual(active(name), ['[2026-01-01] first', '[2026-01-01] keep']);
 });
 
 test('same words under two dates: the date tells them apart', async () => {
@@ -104,8 +117,42 @@ test('blank, punctuation-only and date-only words identify nothing', async () =>
 
 test('a line that is nothing but its date label can still be corrected', async () => {
   const { name, ids: [id] } = await entity('[2026-01-01 note]');
-  await correct(id, '[2026-01-01 note]', '[2026-01-01] text');
+  assert.match(await refused([id, '[2026-01-01 note]'], /old_text must contain words/), /whole_line: true/);
+  await correct(id, '[2026-01-01 note]', '[2026-01-01] text', true);
   assert.deepEqual(active(name), ['[2026-01-01] text']);
+});
+
+// importGraph stores text as it comes: no date label is added and blank lines are kept.
+async function imported(...contents) {
+  const { name, ids } = await entity(...contents.map((_, i) => `placeholder ${i}`));
+  const dump = await m.exportGraph();
+  const own = rows => rows.filter(r => ids.includes(r.observation_id));
+  const observations = own(dump.entity_observations);
+  const roots = observations.map(o => o.root_id);
+  await m.deleteEntities([name]);
+  await m.importGraph({
+    entities: dump.entities.filter(e => e.name === name),
+    observation_roots: dump.observation_roots.filter(r => roots.includes(r.root_id)),
+    entity_observations: observations.map(o => ({ ...o, content: contents[ids.indexOf(o.observation_id)] })),
+    observation_events: dump.observation_events.filter(e => roots.includes(e.root_id)),
+  });
+  assert.deepEqual(active(name), contents);
+  return { name, ids };
+}
+
+test('imported blank lines can be corrected', async () => {
+  const { name, ids } = await imported('', '', ' \t\n', '!');
+  for (const [i, own] of ['', '', ' \t\n', '!'].entries()) {
+    await refused([ids[i], own], /old_text must contain words/);
+    await correct(ids[i], own, `[2026-01-01] line ${i}`, true);
+  }
+  assert.deepEqual(active(name), [0, 1, 2, 3].map(i => `[2026-01-01] line ${i}`));
+});
+
+test('a line break inside a leading bracket is text, not a date label', async () => {
+  const { ids } = await imported('[2026-08-01] 대가: 색인 1회', '[2026-08-01 memo\n대가] 검증 2회');
+  await refused([ids[0], '대가'], /2 active observations/);
+  await correct(ids[1], 'memo 대가');
 });
 
 test('Hangul form and line breaks do not decide the match', async () => {
@@ -145,10 +192,16 @@ test('an old caller can repair its call from the error alone', async () => {
     assert.equal(fixed.replaced.observation_id, old.observation_id);
     assert.match(fixed.replaced.content, /port 80$/);
     assert.equal((await history()).roots[0].revisions[1].observation_id, fixed.observation_id);
+    // whole_line survives the MCP boundary: a part of the line is refused, the entire line passes
+    const whole = { observation_id: fixed.observation_id, content: 'port 82', whole_line: true };
+    assert.match((await c.call('correctObservation', { ...whole, old_text: 'port 81' })).result.content[0].text, /not the whole text/);
+    const full = (await history()).roots[0].revisions[1].content;
+    assert.equal(value(await c.call('correctObservation', { ...whole, old_text: full })).replaced.content, full);
   } finally { await c.end(); }
 });
 
 test('a direct caller without old_text is refused too', async () => {
   const { ids: [id] } = await entity('direct');
   for (const missing of [undefined, null, 7]) await refused([id, missing], /old_text is required/);
+  await assert.rejects(() => m.correctObservation(id, 'new text', 'correction', 'old positional call'), /old_text is required/);
 });

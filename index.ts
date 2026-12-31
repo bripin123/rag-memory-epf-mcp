@@ -33,7 +33,7 @@ import { getAllMCPTools, validateToolArgs } from './src/tools/tool-registry.js';
 import { MigrationManager } from './src/migrations/migration-manager.js';
 import { rebuildProjection, deleteStaleKgChunks, deleteKgRelationshipChunks, deleteKgChunkRows, refreshKgRelationshipConfidence } from './src/observations/projection.js';
 import { addRevision, correctRevision, transitionStatus, linkSources,
-         nextProjectionOrder, type SourceInput } from './src/observations/lifecycle.js';
+         nextProjectionOrder, OLD_TEXT_REQUIRED, type SourceInput } from './src/observations/lifecycle.js';
 import { getObservationHistory, type HistorySelection, entityIdForName, assertEntityIdentity, resolveEntityId, assertIdentityText } from './src/observations/history.js';
 import { kgComparisonValue, captureKgEmbedInput, parseEvidenceMetadata, fingerprintFromMetadata, sha256Utf8,
          EVIDENCE_FORMAT, resolveEvidenceItem, EvidenceInputError, EvidenceCommitConflictError, resolveEvidenceStatus,
@@ -1820,11 +1820,13 @@ export class RAGKnowledgeGraphManager {
   }
 
   // Takes and returns the tool's own field names, so a caller cannot swap old_text and content by position.
-  async correctObservation({ observation_id: observationId, old_text: oldText, content, change_kind: changeKind = 'correction', reason }: {
-    observation_id: string; old_text: string; content: string;
+  async correctObservation({ observation_id: observationId, old_text: oldText, whole_line: wholeLine, content, change_kind: changeKind = 'correction', reason }: {
+    observation_id: string; old_text: string; whole_line?: boolean; content: string;
     change_kind?: 'correction' | 'world_change'; reason?: string;
   }): Promise<{ observation_id: string; replaced: { observation_id: string; content: string } }> {
     if (!this.db) throw new Error('Database not initialized');
+    // Direct callers skip the tool schema, and an old positional call lands here with nothing set.
+    if (typeof oldText !== 'string') throw new Error(OLD_TEXT_REQUIRED);
     const row = this.db.prepare(`SELECT entity_id FROM entity_observations WHERE observation_id = ?`)
       .get(observationId) as { entity_id: string } | undefined;
     if (!row) throw new Error(`observation ${observationId} not found`);
@@ -1836,7 +1838,7 @@ export class RAGKnowledgeGraphManager {
       owner = this.observationOwner(observationId, row.entity_id);
       const cited = kg.collect([observationId]);
       done = correctRevision(this.db!, {
-        observationId, oldText, content: this._timestampObservation(content),
+        observationId, oldText, wholeLine, content: this._timestampObservation(content),
         changeKind, reason: reason ?? null, ts
       });
       kg.mark(cited);

@@ -335,7 +335,8 @@ a change: `if (changed) await this.tryEmbedEntity(entityId, 'bulk')`.
 **A correction has to name its line twice.** `correctRevision` takes the observation id and `old_text`, and
 `assertMeantLine` (`src/observations/lifecycle.ts`) compares them inside the write transaction, before the first
 write. An id alone replaced the neighbouring line once (2026-08-01) and nothing failed. Its errors never print the text
-of the line the id points to: a caller that copies it back passes the check with the wrong line.
+of the line the id points to: a caller that copies it back passes the check with the wrong line. A line with no words of its own needs an explicit `whole_line`; accepting it
+silently let the short one of two overlapping lines be replaced.
 See `test/correct-old-text.test.mjs`.
 
 **Dedup adds evidence, not revisions.** If the date-stripped content already exists as an `active`
