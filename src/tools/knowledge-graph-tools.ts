@@ -55,7 +55,8 @@ export const createEntitiesTool: ToolDefinition = {
 const createRelationsCapability: ToolCapabilityInfo = {
   description:
     'Add directed relations from → to. Creates missing endpoints as CONCEPT entities. Returns only new ' +
-    'edges. Use updateRelations for confidence and metadata.',
+    'edges. In endpoint_embedding_status, n/a means that endpoint already existed. Any other value means a ' +
+    'new entity, so check the spelling. Use updateRelations for confidence and metadata.',
   parameters: {
     type: 'object',
     properties: {

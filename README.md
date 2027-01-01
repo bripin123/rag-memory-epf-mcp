@@ -197,7 +197,7 @@ external check. Older engines ignore these options.
 
 ### v6.5.1 (2027-01-01)
 
-- **Shorter tool descriptions.** The `tools/list` answer goes from 99.8 KB to 31.9 KB, so an agent spends fewer tokens to find and call a tool. All 38 tools stay, with the same names, arguments, annotations and results, and the same schema v14. Nothing has to change on the caller's side.
+- **Shorter tool descriptions.** The `tools/list` answer goes from 99.8 KB to 32.3 KB, so an agent spends fewer tokens to find and call a tool. All 38 tools stay, with the same names, arguments, annotations and results, and the same schema v14. Nothing has to change on the caller's side.
 - **Fixed:** the old descriptions disagreed with the code in places. `deleteObservations` retracts lines and keeps their history. `createEntities` adds lines to an entity that already exists. `createRelations` creates missing endpoints. `syncDocumentFromFile` skips replacement when the content is unchanged, even if the metadata or chunk settings differ.
 - **Fixed:** the advice after `importGraph` is to index the restored text with `chunkDocument` and `embedChunks`. Reading the file again with `syncDocumentFromFile` can overwrite what was just restored.
 - Arguments without a description of their own no longer carry a generated label such as `name parameter`.

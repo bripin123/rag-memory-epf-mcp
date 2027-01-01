@@ -12,7 +12,7 @@
 ## 계약
 - C1 도구 38개, 이름, 순서, `annotations` 가 그대로다.
 - C2 `inputSchema` 에서 `description` 칸을 뺀 나머지(type·required·enum·default·anyOf·minimum·format·pattern·additionalProperties·optional …)가 바꾸기 전과 글자까지 같다. 바꾸기 전 판을 고정 파일(fixture)로 떠서 대조한다.
-- C3 `JSON.stringify(getAllMCPTools())` 의 UTF-8 크기가 32,000 B 아래이고, 도구 하나의 `description` 은 900 B 아래다.
+- C3 `JSON.stringify(getAllMCPTools())` 의 UTF-8 크기가 32,600 B 아래이고(처음 32,000 B · 아래 「배포 전 보충」에서 사실 다섯을 더하며 올림), 도구 하나의 `description` 은 900 B 아래다.
 - C4 행동을 바꾸는 사실은 남는다. 도구 설명이나 그 인자 설명 가운데 한 곳에 한 번. 아래 「꼭 남길 사실」은 시험이 하나씩 확인한다.
 - C5 뜻 없는 인자 설명(`<이름> parameter`, `<이름> item object`, `Array of <이름>`)은 목록에 나가지 않는다. 그 칸은 뺀다. 지금 `.describe()` 가 있는 칸은 뜻을 잃지 않는다.
 - C6 설명은 영어 평문이다. XML 꼴 꼬리표·`(!important!)`·별표 강조·「언제 쓰나」 목록·같은 뜻의 예시 여러 개를 쓰지 않는다. 예시는 인자 모양만으로 알기 어려운 도구에 하나만.
@@ -41,3 +41,10 @@
 
 ## 하지 않을 것
 판 번호·README 릴리스 글·태그·push·npm publish 는 하지 않는다. `main` 과 다른 worktree 를 건드리지 않는다.
+
+## 배포 전 보충 (옛 설명에도 없던 사실 다섯 · 임시 DB 에서 실제로 확인)
+- getNeighbors: 찾은 entity 마다 active 관찰을 모두 싣고 크기 한도가 없다. 이웃 40개 × 관찰 10줄이 깊이 1에서 106,895자, relationType 으로 좁히면 8,166자. 기본 깊이가 이미 1이라 「얕게 시작」 안내는 뺐다.
+- syncDocumentFromFile: 클라이언트가 시간 초과로 끊겨도 서버는 끝낼 수 있다. 끝난 뒤 같은 호출은 unchanged 로 건너뛴다.
+- syncDocumentFromFile: 전체 재색인 때 다시 넘기지 않은 사용자 metadata 는 없어진다.
+- createRelations: endpoint_embedding_status 가 n/a 면 이미 있던 끝점이고, 다른 값이면 새로 만들어진 것이다(이름 오타를 여기서 안다).
+- exportGraph: 전체 덤프가 MCP 클라이언트의 한도를 넘을 수 있다.

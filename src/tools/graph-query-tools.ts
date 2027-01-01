@@ -200,7 +200,7 @@ const exportGraphCapability: ToolCapabilityInfo = {
   description:
     'Export JSON for importGraph with entities, relations and confidence, document bodies, metadata, ' +
     'observation history, sources, events, counts and timestamp. Excludes chunks and vectors. Reindex ' +
-    'documents and re-embed after import.',
+    'documents and re-embed after import. The full dump can exceed what an MCP client accepts.',
   parameters: {
     type: 'object',
     properties: {},
@@ -291,8 +291,9 @@ export const importGraphTool: ToolDefinition = {
 const getNeighborsCapability: ToolCapabilityInfo = {
   description:
     'Find connected entities by following relations in both directions. Skips cycles within a path. ' +
-    'Returns nodes and relations with depth, plus shortest discovered paths from seeds. Start shallow on ' +
-    'large graphs.',
+    'Returns every active observation of each entity found, plus relations with depth and shortest ' +
+    'discovered paths from seeds. There is no size limit, so a well-connected seed can overflow the ' +
+    'response even at depth 1. Narrow with relationType or fewer seeds.',
   parameters: {
     type: 'object',
     properties: {

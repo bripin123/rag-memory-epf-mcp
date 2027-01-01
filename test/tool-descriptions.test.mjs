@@ -24,7 +24,7 @@ test('C2 serialized input schemas except descriptions', () => {
 test('C3 UTF-8 budgets', () => {
   const bytes = Buffer.byteLength(JSON.stringify(tools));
   const oversized = tools.filter(t => Buffer.byteLength(t.description) >= 900);
-  assert.ok(bytes < 32000 && !oversized.length,
+  assert.ok(bytes < 32600 && !oversized.length,
     bytes + ' bytes, descriptions >= 900 bytes: ' + oversized.map(t => t.name).join(', '));
 });
 
@@ -49,7 +49,8 @@ function facts(name, ...patterns) {
 
 facts('createEntities', /searchNodes first/i, /existing name.*add.*observations/i, /type.*except.*CONCEPT/i,
   /duplicate active text.*links new sources.*null in (?:that|the matching) observation_ids slot/i);
-facts('createRelations', /from (?:->|→) to/i, /creates? missing endpoints.*CONCEPT/i);
+facts('createRelations', /from (?:->|→) to/i, /creates? missing endpoints.*CONCEPT/i,
+  /endpoint_embedding_status.*n\/a.*already existed/i);
 facts('addObservations', /existing entit/i, /append only/i, /correctObservation/,
   /same active text.*only links new sources/i, /null.*observation_ids/, /prefix.*\[YYYY-MM-DD\].*unless a valid date prefix is present/i,
   /RAG_MEMORY_CALENDAR_TZ/, /duplicate matching ignores the prefix.*note/i);
@@ -95,7 +96,8 @@ test('C4 hybridSearch scope and useGraph', () => {
 });
 facts('searchNodes', /semantic.*entit/i, /relations among/i);
 facts('openNodes', /exact entity names/i);
-facts('getNeighbors', /connected entities/i, /both directions/i);
+facts('getNeighbors', /connected entities/i, /both directions/i, /every active observation/i,
+  /no size limit.*even at depth 1/i, /relationType or fewer seeds/i);
 facts('getDetailedContext', /chunkId.*full text/i, /relationship.*evidence_status/i,
   /refs_available means.*match.*does not establish truth/i);
 const cleanup = /vectors, entity links and citing evidence chunks/i;
@@ -115,7 +117,8 @@ facts('extractTerms', /candidate terms in a stored document/i, /creates no entit
 facts('linkEntitiesToDocument', /existing entities only to chunks containing their names/i, /missing entities are skipped/i);
 facts('listDocuments', /all stored IDs and creation times/i, /omits bodies/i, /include document metadata/i);
 facts('readGraph', /all entity names, types, active observations and directed typed relations/i);
-facts('syncDocumentFromFile', /server reads/i, /outside.*model context/i, /one call/i,
+facts('syncDocumentFromFile', /custom metadata.*not passed.*lost/i, /client timeout.*server may still finish/i,
+  /same call.*unchanged/i, /server reads/i, /outside.*model context/i, /one call/i,
   /delete.*store.*chunk.*embed.*link/i, /recreates the document/i, /content_hash is unchanged and chunks exist.*skips replacement/i,
   /even if metadata, entityNames or chunkParams change/i, /repairs or queues missing vectors in place/i, /disabled/i);
 test('C4 syncDocumentFromFile metadata and explicit links', () => {
@@ -132,7 +135,7 @@ facts('importGraph', /false clears the graph, history and documents/i, /overwrit
   /without observation_roots.*entities\[\]\.observations.*append.*active.*duplicates/i,
   /reindex.*database.*chunkDocument then embedChunks/i,
   /syncDocumentFromFile.*disk.*overwrite.*restored text/i, /embedAllEntities/);
-facts('exportGraph', /excludes.*vectors/i);
+facts('exportGraph', /excludes.*vectors/i, /can exceed.*client/i);
 facts('getGraphMetrics', /undirected relationship graph/i, /omit.*empty list.*top entities per metric/i,
   /degree, betweenness, closeness or pagerank.*omit for all four/i);
 facts('detectCommunities', /undirected relationships.*Louvain/i, /higher values favor smaller groups/i);

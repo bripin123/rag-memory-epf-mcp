@@ -285,10 +285,12 @@ export const listDocumentsTool: ToolDefinition = {
 const syncDocumentFromFileCapability: ToolCapabilityInfo = {
   description:
     'The server reads the UTF-8 file outside the calling model context. One call handles delete, store, chunk, ' +
-    'embed and link. A full sync recreates the document and auto-links entities. If content_hash is ' +
+    'embed and link. A full sync recreates the document and auto-links entities. Custom metadata ' +
+    'not passed again is lost. If content_hash is ' +
     'unchanged and chunks exist, this call skips replacement even if metadata, entityNames or chunkParams ' +
     'change. It repairs or queues missing vectors in place unless embedding is disabled. Returns byte, ' +
-    'chunk, embedding and link counts without chunk text. Check embedding_status and zero-link warnings.',
+    'chunk, embedding and link counts without chunk text. Check embedding_status and zero-link warnings. After a ' +
+    'client timeout the server may still finish. Repeat the same call later. It returns unchanged if done.',
   parameters: {
     type: 'object',
     properties: {
