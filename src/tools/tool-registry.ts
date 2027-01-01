@@ -73,32 +73,34 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
   // Handle common Zod types
   if (zodType._def) {
     const def = zodType._def;
+    // .describe() may sit on an optional/default wrapper or on the value itself.
+    const prose = def.description ? { description: def.description } : {};
     
     switch (def.typeName) {
       case 'ZodString':
         return {
           type: 'string',
-          description: def.description || `${fieldName} parameter`,
+          ...prose,
         };
       
       case 'ZodNumber':
         return {
           type: 'number',
-          description: def.description || `${fieldName} parameter`,
+          ...prose,
           ...(def.default !== undefined && { default: def.default }),
         };
       
       case 'ZodBoolean':
         return {
           type: 'boolean',
-          description: def.description || `${fieldName} parameter`,
+          ...prose,
           ...(def.default !== undefined && { default: def.default }),
         };
       
       case 'ZodArray':
         return {
           type: 'array',
-          description: def.description || `Array of ${fieldName}`,
+          ...prose,
           items: zodTypeToJsonSchema(def.type, `${fieldName} item`),
         };
       
@@ -115,7 +117,7 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
         
         return {
           type: 'object',
-          description: def.description || `${fieldName} object`,
+          ...prose,
           properties: objectProperties,
           required: objectRequired,
           // 런타임이 strict 면 광고도 strict 라고 말해야 한다. 안 그러면 클라이언트가
@@ -127,7 +129,7 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
       case 'ZodRecord':
         return {
           type: 'object',
-          description: def.description || `${fieldName} record`,
+          ...prose,
           additionalProperties: true,
         };
 
@@ -137,7 +139,7 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
       case 'ZodEnum':
         return {
           type: 'string',
-          description: def.description || `${fieldName} parameter`,
+          ...prose,
           enum: [...def.values],
         };
 
@@ -145,7 +147,7 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
         return {
           type: typeof def.value === 'number' ? 'number'
             : typeof def.value === 'boolean' ? 'boolean' : 'string',
-          description: def.description || `${fieldName} parameter`,
+          ...prose,
           enum: [def.value],
         };
       
@@ -154,7 +156,7 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
       // 클라이언트가 계약 위반이라고 읽는다. anyOf 로 정직하게 노출한다.
       case 'ZodUnion':
         return {
-          description: def.description || `${fieldName} parameter`,
+          ...prose,
           anyOf: (def.options as any[]).map((o, i) => zodTypeToJsonSchema(o, `${fieldName} option ${i}`)),
         };
 
@@ -162,6 +164,7 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
         const innerSchema = zodTypeToJsonSchema(def.innerType, fieldName);
         return {
           ...innerSchema,
+          ...prose,
           optional: true,
         };
       
@@ -169,6 +172,7 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
         const defaultSchema = zodTypeToJsonSchema(def.innerType, fieldName);
         return {
           ...defaultSchema,
+          ...prose,
           default: def.defaultValue(),
         };
       
@@ -176,16 +180,13 @@ function zodTypeToJsonSchema(zodType: any, fieldName: string): any {
         console.warn(`Unknown Zod type: ${def.typeName} for field ${fieldName}`);
         return {
           type: 'string',
-          description: `${fieldName} parameter (fallback)`,
+          ...prose,
         };
     }
   }
   
   // Fallback for unknown types
-  return {
-    type: 'string',
-    description: `${fieldName} parameter`,
-  };
+  return { type: 'string' };
 }
 
 /**

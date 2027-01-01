@@ -1,0 +1,1357 @@
+{
+  "tools": [
+    {
+      "name": "createEntities",
+      "description": "<description>\nCreate multiple new entities in the knowledge graph with comprehensive metadata and observations.\n**Essential for building the foundational structure of your knowledge representation.**\nUse this tool to add new concepts, people, places, or any identifiable objects to your graph.\n</description>\n\n<importantNotes>\n- (!important!) **Entities are the building blocks** of your knowledge graph - use descriptive names\n- (!important!) EntityType helps categorize and filter entities (e.g., PERSON, CONCEPT, PLACE, TECHNOLOGY)\n- (!important!) Observations provide context and evidence for the entity's existence or properties\n- (!important!) **Avoid duplicate entities** - check if similar entities exist first using search_nodes\n</importantNotes>\n\n<whenToUseThisTool>\n- When introducing new concepts, people, or objects into your knowledge base\n- When processing documents and need to extract and formalize key entities\n- When building domain-specific knowledge representations\n- When creating structured data from unstructured text\n- **Before creating relationships** - ensure both entities exist\n- When migrating knowledge from other systems into the graph\n</whenToUseThisTool>\n\n<features>\n- Batch creation of multiple entities in a single operation\n- Automatic unique ID generation based on entity names\n- Support for custom entity types for domain categorization\n- Rich observation arrays for evidence and context\n- Automatic deduplication (existing entities are ignored)\n- Metadata support for extensible entity properties\n</features>\n\n<bestPractices>\n- Use consistent naming conventions (e.g., \"John Smith\" not \"john smith\")\n- Choose meaningful entityTypes that reflect your domain (PERSON, TECHNOLOGY, CONCEPT, etc.)\n- Include rich observations that provide context and evidence\n- Group related entity creation for better performance\n- Use descriptive names that uniquely identify the entity\n- Consider hierarchical naming for complex domains (e.g., \"JavaScript.React.Hooks\")\n</bestPractices>\n\n<parameters>\n- entities: Array of entity objects, each containing:\n  - name: Unique identifier/name for the entity (string, required)\n  - entityType: Category/classification of the entity (string, required)\n  - observations: Array of contextual information and evidence (string[], required)\n</parameters>\n\n<examples>\n- Adding people: {\"entities\": [{\"name\": \"Albert Einstein\", \"entityType\": \"PERSON\", \"observations\": [\"Physicist who developed relativity theory\", \"Nobel Prize winner in 1921\"]}]}\n- Adding concepts: {\"entities\": [{\"name\": \"Machine Learning\", \"entityType\": \"CONCEPT\", \"observations\": [\"Subset of artificial intelligence\", \"Focuses on learning from data\"]}]}\n- Adding technologies: {\"entities\": [{\"name\": \"React\", \"entityType\": \"TECHNOLOGY\", \"observations\": [\"JavaScript library for building UIs\", \"Developed by Facebook\"]}]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entities": {
+            "type": "array",
+            "description": "Array of entities to create in the knowledge graph",
+            "items": {
+              "type": "object",
+              "description": "entities item object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The unique name/identifier of the entity"
+                },
+                "entityType": {
+                  "type": "string",
+                  "description": "The category or type of the entity (e.g., PERSON, CONCEPT, TECHNOLOGY)"
+                },
+                "observations": {
+                  "type": "array",
+                  "description": "Array of contextual observations about the entity",
+                  "items": {
+                    "type": "string",
+                    "description": "observations item parameter"
+                  }
+                },
+                "status": {
+                  "type": "string",
+                  "description": "status parameter",
+                  "enum": [
+                    "active",
+                    "provisional"
+                  ],
+                  "optional": true
+                },
+                "sources": {
+                  "type": "array",
+                  "description": "Array of sources",
+                  "items": {
+                    "type": "object",
+                    "description": "sources item object",
+                    "properties": {
+                      "source_kind": {
+                        "type": "string",
+                        "description": "What kind of thing these observations came from",
+                        "enum": [
+                          "document",
+                          "conversation",
+                          "decision",
+                          "import"
+                        ]
+                      },
+                      "source_ref": {
+                        "type": "string",
+                        "description": "Identifier of the source"
+                      },
+                      "source_hash": {
+                        "type": "string",
+                        "description": "source_hash parameter",
+                        "optional": true
+                      }
+                    },
+                    "required": [
+                      "source_kind",
+                      "source_ref"
+                    ]
+                  },
+                  "optional": true
+                }
+              },
+              "required": [
+                "name",
+                "entityType",
+                "observations"
+              ]
+            }
+          }
+        },
+        "required": [
+          "entities"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "createRelations",
+      "description": "<description>\nCreate multiple relationships between entities in the knowledge graph to establish connections and semantic links.\n**Critical for building the interconnected structure that makes knowledge graphs powerful.**\nRelationships define how entities relate to each other, enabling graph traversal and inference.\n</description>\n\n<importantNotes>\n- (!important!) **Both entities must exist** before creating relationships - entities are auto-created if missing\n- (!important!) Relationship types should be consistent and meaningful (e.g., IS_A, HAS, USES, IMPLEMENTS)\n- (!important!) Direction matters: \"from\" → \"to\" represents the relationship direction\n- (!important!) **Avoid redundant relationships** - check existing connections first\n</importantNotes>\n\n<whenToUseThisTool>\n- When establishing semantic connections between concepts\n- After creating entities that should be connected\n- When processing text that implies relationships\n- When building domain-specific ontologies\n- When migrating relational data into graph format\n- **Before querying graph paths** - ensure proper connectivity\n</whenToUseThisTool>\n\n<features>\n- Batch creation of multiple relationships in one operation\n- Automatic entity creation if referenced entities don't exist\n- Support for custom relationship types\n- Bidirectional relationship awareness\n- Confidence scoring and metadata support\n- Deduplication of identical relationships\n</features>\n\n<bestPractices>\n- Use consistent relationship types across your domain\n- Choose clear, unambiguous relationship names (IS_A, PART_OF, IMPLEMENTS)\n- Consider both directions when appropriate (if A USES B, does B DEPEND_ON A?)\n- Group related relationship creation for better performance\n- Use verb-like relationship types that read naturally\n- Document relationship semantics for complex domains\n</bestPractices>\n\n<parameters>\n- relations: Array of relationship objects, each containing:\n  - from: Name of the source entity (string, required)\n  - to: Name of the target entity (string, required)\n  - relationType: Type/category of the relationship (string, required)\n</parameters>\n\n<examples>\n- Inheritance: {\"relations\": [{\"from\": \"Dog\", \"to\": \"Animal\", \"relationType\": \"IS_A\"}]}\n- Usage: {\"relations\": [{\"from\": \"React\", \"to\": \"JavaScript\", \"relationType\": \"USES\"}]}\n- Composition: {\"relations\": [{\"from\": \"Car\", \"to\": \"Engine\", \"relationType\": \"HAS\"}]}\n- Multiple: {\"relations\": [{\"from\": \"Einstein\", \"to\": \"Relativity\", \"relationType\": \"DEVELOPED\"}, {\"from\": \"Relativity\", \"to\": \"Physics\", \"relationType\": \"PART_OF\"}]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "relations": {
+            "type": "array",
+            "description": "Array of relationships to create between entities",
+            "items": {
+              "type": "object",
+              "description": "relations item object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "description": "Name of the source entity in the relationship"
+                },
+                "to": {
+                  "type": "string",
+                  "description": "Name of the target entity in the relationship"
+                },
+                "relationType": {
+                  "type": "string",
+                  "description": "Type of relationship (e.g., IS_A, HAS, USES, IMPLEMENTS)"
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "relationType"
+              ]
+            }
+          }
+        },
+        "required": [
+          "relations"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "addObservations",
+      "description": "<description>\nAdd new observations to existing entities to continuously enrich their context, evidence, and understanding.\n**Essential for keeping your knowledge graph current and comprehensive.**\nObservations provide the factual foundation that supports entity existence and properties.\n</description>\n\n<importantNotes>\n- (!important!) **Entity must exist** - this tool only adds to existing entities\n- (!important!) Duplicates are filtered - repeating existing text with a **new** sources entry\n  adds evidence to the existing revision and returns null for that position\n- (!important!) A `[YYYY-MM-DD]` prefix is prepended unless the text already starts with a valid\n  one. The day comes from `RAG_MEMORY_CALENDAR_TZ` (default UTC) - see `calendar_timezone` in\n  getKnowledgeGraphStats. Text may open with `[YYYY-MM-DD note]`; the note is treated as recording\n  metadata and is ignored when deduplicating, so the same sentence filed under two session markers\n  stays one observation\n- (!important!) Observations are cumulative. **This tool never replaces anything** - use\n  correctObservation to supersede and retractObservation to withdraw\n- (!important!) **Be specific and factual** - observations should be verifiable statements\n</importantNotes>\n\n<whenToUseThisTool>\n- When you discover new information about existing entities\n- After processing additional documents that mention known entities\n- When updating entity knowledge from new sources\n- When refining and expanding entity descriptions\n- **Before making knowledge-based decisions** - ensure entities have sufficient context\n- When *expanding* incomplete entity information. **To correct a wrong observation use\n  correctObservation** - adding a second, contradicting observation leaves both in search\n</whenToUseThisTool>\n\n<features>\n- Batch addition of observations to multiple entities\n- Automatic duplicate filtering - no redundant observations\n- Supports rich textual observations with context\n- Stable observation ids returned in observation_ids, aligned 1:1 with contents\n- Real revision history: see correctObservation and getObservationHistory\n- Integrates with document processing workflows\n- Enables incremental knowledge building\n</features>\n\n<bestPractices>\n- Keep observations factual and specific rather than general\n- Put provenance in the sources field, not in the text. A source written in prose cannot be\n  queried, deduplicated, or attached to a later revision\n- Use consistent terminology across observations\n- Add complementary observations that provide different perspectives\n- Include temporal information when relevant (\"As of 2024...\")\n- Group related observations by topic or source\n</bestPractices>\n\n<parameters>\n- observations: Array of observation addition objects, each containing:\n  - entityName: Name of the existing entity to update (string, required)\n  - contents: Array of new observation strings to add (string[], required)\n</parameters>\n\n<examples>\n- Scientific updates: {\"observations\": [{\"entityName\": \"Quantum Computing\", \"contents\": [\"IBM achieved quantum advantage in 2024\", \"Shows promise for cryptography applications\"]}]}\n- Person details: {\"observations\": [{\"entityName\": \"Marie Curie\", \"contents\": [\"First woman to win Nobel Prize\", \"Won Nobel Prizes in two different sciences\"]}]}\n- Technology evolution: {\"observations\": [{\"entityName\": \"React\", \"contents\": [\"React 18 introduced concurrent features\", \"Widely adopted for enterprise applications\"]}]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observations": {
+            "type": "array",
+            "description": "Array of observation additions for specific entities",
+            "items": {
+              "type": "object",
+              "description": "observations item object",
+              "properties": {
+                "entityName": {
+                  "type": "string",
+                  "description": "Name of the existing entity to add observations to"
+                },
+                "contents": {
+                  "type": "array",
+                  "description": "Array of new observation strings to add",
+                  "items": {
+                    "type": "string",
+                    "description": "contents item parameter"
+                  }
+                },
+                "status": {
+                  "type": "string",
+                  "description": "status parameter",
+                  "enum": [
+                    "active",
+                    "provisional"
+                  ],
+                  "optional": true
+                },
+                "sources": {
+                  "type": "array",
+                  "description": "Array of sources",
+                  "items": {
+                    "type": "object",
+                    "description": "Where this observation came from",
+                    "properties": {
+                      "source_kind": {
+                        "type": "string",
+                        "description": "What kind of thing this observation came from",
+                        "enum": [
+                          "document",
+                          "conversation",
+                          "decision",
+                          "import"
+                        ]
+                      },
+                      "source_ref": {
+                        "type": "string",
+                        "description": "Identifier of the source (document id, decision id, ...)"
+                      },
+                      "source_hash": {
+                        "type": "string",
+                        "description": "source_hash parameter",
+                        "optional": true
+                      }
+                    },
+                    "required": [
+                      "source_kind",
+                      "source_ref"
+                    ]
+                  },
+                  "optional": true
+                }
+              },
+              "required": [
+                "entityName",
+                "contents"
+              ]
+            }
+          }
+        },
+        "required": [
+          "observations"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "updateRelations",
+      "description": "<description>\nUpdate existing relationships in the knowledge graph — change confidence scores or metadata without deleting and recreating.\n**Enables fine-grained relationship management without data loss.**\n</description>\n\n<importantNotes>\n- (!important!) **Relationship must exist** — identified by from + to + relationType\n- (!important!) Only specified fields are updated — unspecified fields remain unchanged\n- (!important!) Confidence scores range from 0.0 to 1.0\n</importantNotes>\n\n<whenToUseThisTool>\n- When adjusting relationship strength/confidence based on new evidence\n- When adding metadata to existing relationships\n- When refining knowledge graph quality without destructive operations\n</whenToUseThisTool>\n\n<parameters>\n- updates: Array of update objects, each containing:\n  - from: Source entity name (string, required)\n  - to: Target entity name (string, required)\n  - relationType: Type of the relationship to update (string, required)\n  - confidence: New confidence score 0.0-1.0 (number, optional)\n  - metadata: New metadata object (object, optional)\n</parameters>\n\n<examples>\n- Adjust confidence: {\"updates\": [{\"from\": \"React\", \"to\": \"JavaScript\", \"relationType\": \"USES\", \"confidence\": 0.95}]}\n- Add metadata: {\"updates\": [{\"from\": \"Einstein\", \"to\": \"Relativity\", \"relationType\": \"DEVELOPED\", \"metadata\": {\"year\": 1905, \"verified\": true}}]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "updates": {
+            "type": "array",
+            "description": "Array of relationship updates",
+            "items": {
+              "type": "object",
+              "description": "updates item object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "description": "Name of the source entity"
+                },
+                "to": {
+                  "type": "string",
+                  "description": "Name of the target entity"
+                },
+                "relationType": {
+                  "type": "string",
+                  "description": "Type of the relationship to update"
+                },
+                "confidence": {
+                  "type": "number",
+                  "description": "confidence parameter",
+                  "optional": true
+                },
+                "metadata": {
+                  "type": "object",
+                  "description": "metadata record",
+                  "additionalProperties": true,
+                  "optional": true
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "relationType"
+              ]
+            }
+          }
+        },
+        "required": [
+          "updates"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "hybridSearch",
+      "description": "<description>\nHybrid document search: vector similarity + FTS5 BM25 over document chunks, fused by rank (reciprocal rank fusion,\nk=60, so an exact identifier that only FTS5 finds can still enter the returned top results), with an **opt-in** knowledge-graph re-ranker.\nDefault (useGraph false) is the harm-reduced default for finding a fact you know exists (known-item retrieval).\nuseGraph: true is a legacy/experimental re-ranker kept for backward compatibility and controlled evaluation — it does not\nadd candidates, it only re-orders the vector/FTS pool, and measured on three real corpora (2026-08-17) it pushed the exact\nchunk out of the top-5 in ~40% of known-item queries. For relationship exploration use openNodes -> getNeighbors.\n</description>\n\n<importantNotes>\n- (!important!) **Graph re-ranking is opt-in (default false since v5.3.0)** — it re-orders candidates by matched/connected entity links, which is measured to hurt known-item retrieval; enable it only for backward compatibility or controlled evaluation\n- (!important!) Graph re-ranking does not generate candidates — for \"what is connected to X\" use openNodes -> getNeighbors\n- (!important!) relevance_score is a RANK score on the default call: 1/(60 + vector rank) + 1/(60 + FTS rank), at most 2/61; it is not a similarity or probability and is only comparable within one call (vector_similarity and fts_boost are reported alongside)\n- (!important!) limit is both the maximum result count and the retrieval depth (each query variant requests up to limit x 3 vector candidates and up to limit x 3 FTS candidates, which are then merged), so results, even the top-1, can differ between limits; for comparisons fix the call limit and cut k from the returned list\n- (!important!) full_context_available means getDetailedContext can resolve the stored chunk body; it is not a verified-evidence signal (for knowledge-graph relationship chunks read evidence_status there)\n- (!important!) **Best results when knowledge graph is well-populated** with entities and relationships\n</importantNotes>\n\n<whenToUseThisTool>\n- When you need comprehensive search across documents and knowledge\n- For complex queries requiring conceptual understanding\n- Exact identifiers (file names, setting keys, function names, hashes) as well as natural-language questions\n- **Before making decisions** - to gather all relevant information\n- When researching topics that span multiple domains\n- For discovery of implicit connections and patterns\n</whenToUseThisTool>\n\n<features>\n- Vector similarity search using sentence transformers\n- Rank fusion of vector and FTS5 candidates: an exact term found only by FTS5 can enter the returned top results even when vector candidates are present\n- Optional legacy graph re-ranker (re-orders only; no traversal — use openNodes -> getNeighbors)\n- Hybrid scoring combining multiple relevance signals\n- Entity association highlighting\n- Configurable result limits and graph usage\n- Rich result metadata with multiple ranking scores\n</features>\n\n<bestPractices>\n- Natural-language questions and exact identifiers both work; pass the identifier itself when you know it\n- Keep graph re-ranking off for \"find the fact I know exists\"; for \"what is connected to this\" use openNodes -> getNeighbors, not useGraph\n- Start with broader queries, then narrow down based on results\n- Review entity associations to understand why results were selected\n- Use appropriate limits based on your analysis needs\n- Combine with other tools for comprehensive knowledge exploration\n</bestPractices>\n\n<parameters>\n- query: Search query — a natural-language question or an exact term/identifier (string, required)\n- limit: Maximum results to return AND retrieval depth (up to limit x 3 vector and limit x 3 FTS candidates per query variant), default 5 (number, optional). For comparisons fix the call limit and cut k from the returned list\n- useGraph: Enable knowledge graph re-ranking, default false / opt-in (boolean, optional)\n- scope (optional): Narrow document retrieval only, not access control. Supply at least one filter. Filters intersect. createdSince must not exceed createdUntil. Read type and created from leading Markdown frontmatter, then metadata.type and metadata.date only for absent fields. Invalid or duplicate fields count as missing. scope.missing_documents counts documents within ID filters missing any required field.\n</parameters>\n\n<examples>\n- Known-item lookup (default, graph off): {\"query\": \"machine learning applications in healthcare\", \"limit\": 10}\n- Legacy re-ranker (opt-in, evaluation/back-compat only): {\"query\": \"React performance optimization techniques\", \"useGraph\": true}\n- Discovery / relationship exploration: use openNodes then getNeighbors on the entity, not this tool's useGraph\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "object",
+            "optional": true,
+            "additionalProperties": false,
+            "minProperties": 1,
+            "required": [],
+            "description": "Narrow document retrieval only, not access control. Supply at least one filter. Filters intersect. createdSince must not exceed createdUntil.",
+            "properties": {
+              "documentIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "minItems": 1,
+                "description": "Match any exact document ID."
+              },
+              "documentIdPrefix": {
+                "type": "string",
+                "pattern": "\\S",
+                "description": "Literal, case-sensitive prefix of the document ID."
+              },
+              "types": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "minItems": 1,
+                "description": "Match any listed frontmatter type or, if absent, metadata.type."
+              },
+              "createdSince": {
+                "type": "string",
+                "format": "date",
+                "description": "Earliest creation day, inclusive (YYYY-MM-DD)."
+              },
+              "createdUntil": {
+                "type": "string",
+                "format": "date",
+                "description": "Latest creation day, inclusive (YYYY-MM-DD)."
+              }
+            }
+          },
+          "query": {
+            "type": "string",
+            "description": "The search query to find relevant information"
+          },
+          "limit": {
+            "type": "number",
+            "description": "limit parameter",
+            "optional": true,
+            "default": 5
+          },
+          "useGraph": {
+            "type": "boolean",
+            "description": "useGraph parameter",
+            "optional": true,
+            "default": false
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "embedAllEntities",
+      "description": "<description>\nGenerate semantic vector embeddings for all entities in the knowledge graph to enable semantic search.\n**Essential for upgrading your knowledge graph to use semantic vector search instead of pattern matching.**\nThis tool creates embeddings from entity names, types, and observations for powerful semantic discovery.\n</description>\n\n<importantNotes>\n- (!important!) **Processes all entities** in the knowledge graph at once\n- (!important!) **Enables semantic search** - required for vector-based entity discovery\n- (!important!) **Replaces pattern matching** with intelligent similarity search\n- (!important!) **Automatic for new entities** - only needed once for existing entities\n</importantNotes>\n\n<whenToUseThisTool>\n- **After importing existing entities** that don't have embeddings yet\n- When upgrading from pattern-based to semantic search\n- When entities have been created without automatic embedding generation\n- After significant updates to entity observations that require re-embedding\n- When setting up semantic search capabilities for the first time\n</whenToUseThisTool>\n\n<features>\n- Batch processing of all entities in the knowledge graph\n- Generates embeddings from entity names, types, and observations\n- Creates searchable vector representations using sentence transformers\n- Enables semantic similarity search across all entities\n- Automatic handling of embedding generation and storage\n- Progress reporting for large entity collections\n</features>\n\n<bestPractices>\n- Run once after importing entities from other systems\n- Use when transitioning from pattern-based to semantic search\n- Monitor progress output for large knowledge graphs\n- Ensure embedding model is properly initialized before running\n- Consider running after major entity data updates\n- Use as a one-time setup tool for existing knowledge graphs\n</bestPractices>\n\n<parameters>\n- No parameters required - processes all entities automatically\n</parameters>\n\n<examples>\n- Initial setup: {} (no parameters needed)\n- After import: {} (processes all existing entities)\n- Post-migration: {} (enables semantic search for imported data)\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "getDetailedContext",
+      "description": "<description>\nRetrieve comprehensive detailed context for a specific chunk, including the full text and surrounding content.\n**Essential companion to hybridSearch** - use this to get complete context after reviewing search summaries.\nPerfect drill-down tool for exploring the full content behind search result highlights.\n</description>\n\n<importantNotes>\n- (!important!) **Use after hybridSearch** - to explore full context of interesting results\n- (!important!) **Returns complete chunk text** - not just summaries or highlights\n- (!important!) **Includes surrounding chunks** - for better context understanding\n- (!important!) **Shows entity associations** - to understand knowledge graph connections\n- (!important!) **Knowledge-graph chunks** (chunk_type entity/relationship) return document_id: null and document_title: null with source_kind and source_id; an entity chunk returns the entity and its active observations, a relationship chunk returns the relationship, evidence_status (claim_only | refs_available | refs_unavailable) and per-reference evidence_refs (available | missing | mismatch)\n- (!important!) evidence_status is reference resolution, not a truth verdict: refs_available means every cited quote or observation still matches verbatim (current chunk range and hashes, or the current active observation revision); whoever generated the chunk selected the evidence\n</importantNotes>\n\n<whenToUseThisTool>\n- **After reviewing hybridSearch results** - to get full context of interesting chunks\n- When search summaries indicate relevant content that needs complete analysis\n- When you need full text for decision making or detailed understanding\n- When exploring content around a specific passage or concept\n- For reading complete passages in their original document context\n- When entity associations in search results warrant deeper investigation\n</whenToUseThisTool>\n\n<features>\n- Complete chunk text retrieval without truncation\n- Automatic surrounding chunk inclusion for context\n- Entity association information for knowledge graph insights\n- Document metadata and title for source identification\n- Structured context with clear before/after chunk positioning\n- Efficient lookup by chunk ID from search results\n</features>\n\n<bestPractices>\n- Use hybridSearch first to identify relevant chunks of interest\n- Review search summaries before requesting detailed context\n- Use surrounding context to understand passage flow and meaning\n- Pay attention to entity associations for related concept exploration\n- Combine with additional searches based on detailed context insights\n- Use for final verification when making knowledge-based decisions\n</bestPractices>\n\n<parameters>\n- chunkId: Chunk ID from search results (string, required)\n- includeSurrounding: Include before/after chunks, default true (boolean, optional)\n</parameters>\n\n<examples>\n- Full context: {\"chunkId\": \"doc1_chunk_5\"}\n- Context only: {\"chunkId\": \"doc1_chunk_5\", \"includeSurrounding\": false}\n- From search: {\"chunkId\": \"advanced_delivery_features_technical_chunk_2\"}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chunkId": {
+            "type": "string",
+            "description": "ID of the chunk to get detailed context for"
+          },
+          "includeSurrounding": {
+            "type": "boolean",
+            "description": "includeSurrounding parameter",
+            "optional": true,
+            "default": true
+          }
+        },
+        "required": [
+          "chunkId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "correctObservation",
+      "description": "<description>\nReplace the text of an observation while keeping the previous version as history.\n**This is the tool to use when a stored fact is wrong.** Overwriting loses the correction;\nthis supersedes the old revision so both the mistake and the fix stay retrievable.\n</description>\n\n<importantNotes>\n- (!important!) The old revision becomes 'superseded' and the new one becomes 'active'\n- (!important!) The new revision keeps the old one's position in the entity's observation array\n- (!important!) Only an 'active' revision can be corrected\n- (!important!) **old_text proves that observation_id is the line you mean.** Write words you know from the\n  statement you want to replace. Do not copy them from whatever row a lookup returned: if that row is the wrong\n  one, the check can pass and the wrong line is hit\n- (!important!) The call is refused, and nothing changes, when that line does not contain old_text or, unless whole_line\n  is true, when another active observation of the entity contains it too. Then use more words\n- (!important!) A line that cannot be quoted at greater length (identical to another line, contained in a longer one, or\n  blank) needs its exact whole text including the leading [date] in old_text, and whole_line: true\n- (!important!) Ordinary search returns only the new text; the old text is reachable through getObservationHistory\n</importantNotes>\n\n<whenToUseThisTool>\n- When an observation states something that is now known to be false (change_kind: 'correction')\n- When the world changed and the old statement was true at the time (change_kind: 'world_change')\n- **Instead of deleting and re-adding** - that loses the link between the two\n</whenToUseThisTool>\n\n<parameters>\n- observation_id: The active revision to correct (string, required)\n- old_text: Words from the line being replaced, enough to match only that line (string, required). Case, spacing\n  and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless whole_line is true\n- whole_line: true states that old_text is the entire line, exactly as getObservationHistory returns it: [date], spacing\n  and line breaks included (boolean, optional, default false)\n- content: The corrected text (string, required)\n- change_kind: 'correction' (it was wrong) or 'world_change' (it stopped being true). Default 'correction'\n- reason: Why (string, optional but strongly recommended)\n</parameters>\n\n<returns>\n- observation_id: The new active revision\n- replaced: { observation_id, content } of the old line. Check that it is the one you meant\n</returns>\n\n<examples>\n- {\"observation_id\": \"…\", \"old_text\": \"Uses LIKE for keyword search\", \"content\": \"Uses FTS5 for keyword search\", \"change_kind\": \"correction\", \"reason\": \"verified in source\"}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observation_id": {
+            "type": "string",
+            "description": "The active observation revision to correct"
+          },
+          "old_text": {
+            "type": "string",
+            "description": "Words from the line you mean, enough to match only that active line of the entity, or its entire text with whole_line"
+          },
+          "whole_line": {
+            "type": "boolean",
+            "description": "true = old_text is the entire line, exactly as stored, including its [date]. Needed only when the line has no words of its own",
+            "optional": true
+          },
+          "content": {
+            "type": "string",
+            "description": "The corrected observation text"
+          },
+          "change_kind": {
+            "type": "string",
+            "description": "change_kind parameter",
+            "enum": [
+              "correction",
+              "world_change"
+            ],
+            "optional": true
+          },
+          "reason": {
+            "type": "string",
+            "description": "reason parameter",
+            "optional": true
+          }
+        },
+        "required": [
+          "observation_id",
+          "old_text",
+          "content"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "retractObservation",
+      "description": "<description>\nRetract an observation revision: status 'active' becomes 'retracted'.\n**This is a state change, not a deletion** - the revision and its text survive and stay\nvisible through getObservationHistory.\n</description>\n\n<importantNotes>\n- (!important!) Only 'active' revisions can be retracted; the transition table rejects anything else\n- (!important!) 'superseded' is terminal - correct it into a new revision instead\n- (!important!) Ordinary search returns only 'active' revisions, so this changes what search sees\n- (!important!) Use this when a fact turned out to be wrong or no longer holds and there is no replacement text\n- (!important!) **old_text proves that observation_id is the line you mean.** Write words you know from the\n  statement you want to retract. Do not copy them from whatever row a lookup returned: if that row is the wrong\n  one, the check can pass and the wrong line is hit\n- (!important!) The call is refused, and nothing changes, when that line does not contain old_text or, unless whole_line\n  is true, when another active observation of the entity contains it too. Then use more words\n- (!important!) A line that cannot be quoted at greater length (identical to another line, contained in a longer one, or\n  blank) needs its exact whole text including the leading [date] in old_text, and whole_line: true\n</importantNotes>\n\n<whenToUseThisTool>\n- Use this when a fact turned out to be wrong or no longer holds and there is no replacement text\n- When you need the record of the change to survive, not just the current text\n</whenToUseThisTool>\n\n<parameters>\n- observation_id: The revision id, from addObservations/createEntities or getObservationHistory (string, required)\n- old_text: Words from the line being retracted, enough to match only that line (string, required). Case, spacing\n  and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless whole_line is true\n- whole_line: true states that old_text is the entire line, exactly as getObservationHistory returns it: [date], spacing\n  and line breaks included (boolean, optional, default false)\n- reason: Why (string, optional but strongly recommended)\n</parameters>\n\n<returns>\n- observation_id, status and content: the retracted line. Check that it is the one you meant; restoreObservation undoes it\n</returns>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observation_id": {
+            "type": "string",
+            "description": "The observation revision id to transition"
+          },
+          "old_text": {
+            "type": "string",
+            "description": "Words from the line you mean, enough to match only that active line of the entity, or its entire text with whole_line"
+          },
+          "whole_line": {
+            "type": "boolean",
+            "description": "true = old_text is the entire line, exactly as stored, including its [date]. Needed only when the line has no words of its own",
+            "optional": true
+          },
+          "reason": {
+            "type": "string",
+            "description": "reason parameter",
+            "optional": true
+          }
+        },
+        "required": [
+          "observation_id",
+          "old_text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "restoreObservation",
+      "description": "<description>\nRestore an observation revision: status 'retracted' becomes 'active'.\n**This is a state change, not a deletion** - the revision and its text survive and stay\nvisible through getObservationHistory.\n</description>\n\n<importantNotes>\n- (!important!) Only 'retracted' revisions can be moved to active; the transition table rejects anything else\n- (!important!) 'superseded' is terminal - correct it into a new revision instead\n- (!important!) Ordinary search returns only 'active' revisions, so this changes what search sees\n- (!important!) Use this when a retraction itself was a mistake\n</importantNotes>\n\n<whenToUseThisTool>\n- Use this when a retraction itself was a mistake\n- When you need the record of the change to survive, not just the current text\n</whenToUseThisTool>\n\n<parameters>\n- observation_id: The revision id, from addObservations/createEntities or getObservationHistory (string, required)\n- reason: Why (string, optional but strongly recommended)\n</parameters>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observation_id": {
+            "type": "string",
+            "description": "The observation revision id to transition"
+          },
+          "reason": {
+            "type": "string",
+            "description": "reason parameter",
+            "optional": true
+          }
+        },
+        "required": [
+          "observation_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "approveObservation",
+      "description": "<description>\nApprove an observation revision: status 'provisional' becomes 'active'.\n**This is a state change, not a deletion** - the revision and its text survive and stay\nvisible through getObservationHistory.\n</description>\n\n<importantNotes>\n- (!important!) Only 'provisional' revisions can be moved to active; the transition table rejects anything else\n- (!important!) 'superseded' is terminal - correct it into a new revision instead\n- (!important!) Ordinary search returns only 'active' revisions, so this changes what search sees\n- (!important!) Use this to accept a provisional observation so search starts returning it\n</importantNotes>\n\n<whenToUseThisTool>\n- Use this to accept a provisional observation so search starts returning it\n- When you need the record of the change to survive, not just the current text\n</whenToUseThisTool>\n\n<parameters>\n- observation_id: The revision id, from addObservations/createEntities or getObservationHistory (string, required)\n- reason: Why (string, optional but strongly recommended)\n</parameters>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observation_id": {
+            "type": "string",
+            "description": "The observation revision id to transition"
+          },
+          "reason": {
+            "type": "string",
+            "description": "reason parameter",
+            "optional": true
+          }
+        },
+        "required": [
+          "observation_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "declineObservation",
+      "description": "<description>\nDecline an observation revision: status 'provisional' becomes 'retracted'.\n**This is a state change, not a deletion** - the revision and its text survive and stay\nvisible through getObservationHistory.\n</description>\n\n<importantNotes>\n- (!important!) Only 'provisional' revisions can be retracted; the transition table rejects anything else\n- (!important!) 'superseded' is terminal - correct it into a new revision instead\n- (!important!) Ordinary search returns only 'active' revisions, so this changes what search sees\n- (!important!) Use this to reject a provisional observation while keeping the fact that it was proposed\n</importantNotes>\n\n<whenToUseThisTool>\n- Use this to reject a provisional observation while keeping the fact that it was proposed\n- When you need the record of the change to survive, not just the current text\n</whenToUseThisTool>\n\n<parameters>\n- observation_id: The revision id, from addObservations/createEntities or getObservationHistory (string, required)\n- reason: Why (string, required)\n</parameters>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observation_id": {
+            "type": "string",
+            "description": "The observation revision id to transition"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this transition happened"
+          }
+        },
+        "required": [
+          "observation_id",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "purgeObservation",
+      "description": "<description>\n**DESTRUCTIVE.** Physically delete an observation revision and every later revision of the same\nroot. History is gone afterwards - there is no undo.\n</description>\n\n<importantNotes>\n- (!important!) **retractObservation is almost always what you want.** It hides the fact from\n  search while keeping the record\n- (!important!) You must pass confirm='PURGE'; any other value refuses\n- (!important!) **old_text proves that observation_id is the line you mean.** Write words you know from the\n  statement you want to purge. Do not copy them from whatever row a lookup returned: if that row is the wrong\n  one, the check can pass and the wrong line is hit\n- (!important!) The call is refused, and nothing changes, when that line does not contain old_text or, unless whole_line\n  is true, when another revision of the entity contains it too. Then use more words\n- (!important!) A line that cannot be quoted at greater length (identical to another line, contained in a longer one, or\n  blank) needs its exact whole text including the leading [date] in old_text, and whole_line: true\n- (!important!) Every revision of the entity counts here, past and retracted ones too. Choose words that are not themselves\n  private where you can\n- (!important!) This is a **suffix purge**: purging revision 2 of a 3-revision chain removes 3 then 2\n- (!important!) The root row is kept so the observation's array position stays reserved\n- (!important!) Events for purged revisions are removed too\n</importantNotes>\n\n<whenToUseThisTool>\n- When content must be erased for legal or privacy reasons, not because it is wrong\n- **Never** as the normal way to remove an observation\n</whenToUseThisTool>\n\n<parameters>\n- observation_id: The revision to purge from (string, required)\n- old_text: Words from the line being purged, enough to match only that line (string, required). Case, spacing\n  and line breaks count. Composed and decomposed text (NFC/NFD) match each other, unless whole_line is true\n- whole_line: true states that old_text is the entire line, exactly as getObservationHistory returns it: [date], spacing\n  and line breaks included (boolean, optional, default false)\n- confirm: Must be exactly 'PURGE' (string, required)\n</parameters>\n\n<returns>\n- purged: How many revisions were erased\n- revisions: { revision_no, status } of each, oldest first. Their text is not repeated\n</returns>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observation_id": {
+            "type": "string",
+            "description": "The observation revision to purge from"
+          },
+          "old_text": {
+            "type": "string",
+            "description": "Words from the line you mean, enough to match only that revision of the entity, or its entire text with whole_line"
+          },
+          "whole_line": {
+            "type": "boolean",
+            "description": "true = old_text is the entire line, exactly as stored, including its [date]. Needed only when the line has no words of its own",
+            "optional": true
+          },
+          "confirm": {
+            "type": "string",
+            "description": "Must be exactly 'PURGE' - this destroys history",
+            "enum": [
+              "PURGE"
+            ]
+          }
+        },
+        "required": [
+          "observation_id",
+          "old_text",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "getObservationHistory",
+      "description": "<description>\nReturn the full revision history of observations: every version, its status, its provenance, and\nthe events that changed it.\n**Past versions come out here and nowhere else - ordinary search returns only 'active' revisions.**\n</description>\n\n<importantNotes>\n- (!important!) The response is always `{ roots: [...] }` - one root per logical observation\n- (!important!) Each root holds its revisions in order (revision_no ascending), oldest first\n- (!important!) Use this to answer \"was this ever different?\" or \"where did this come from?\"\n- (!important!) Exactly one selector (entity_name, observation_id or root_id) is required\n- (!important!) An entity with many observations returns a very large response. Add `status`, `contains` or `limit`\n  to get only the revisions you need; matched_roots then tells how many roots matched before the limit\n</importantNotes>\n\n<whenToUseThisTool>\n- When you need to know whether a fact was corrected, and what it used to say\n- When you need the provenance (which document or decision) behind an observation\n- Before trusting a surprising fact - check whether it was already retracted or superseded\n- When auditing what changed in an entity's knowledge over time\n- **To find the observation_id to correct or retract** - filter by status 'active' and a piece of its text\n</whenToUseThisTool>\n\n<parameters>\n- entity_name: All observations of this entity (string, optional)\n- observation_id: The root that this revision belongs to (string, optional)\n- root_id: One specific logical observation (string, optional)\n- status: Only revisions in this state: active, provisional, superseded or retracted (string, optional)\n- contains: Only revisions whose text contains exactly this, case-sensitive (non-empty string, optional)\n- limit: Only the N roots whose matching revision was recorded last (positive integer, optional). It counts roots, not\n  revisions: add status 'active' to get one revision per root\n</parameters>\n\n<examples>\n- {\"entity_name\": \"claude-mem\"}\n- {\"observation_id\": \"…\"}\n- Find the revision to correct: {\"entity_name\": \"My Project\", \"status\": \"active\", \"contains\": \"Status: build\", \"limit\": 5}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entity_name": {
+            "type": "string",
+            "description": "entity_name parameter",
+            "optional": true
+          },
+          "observation_id": {
+            "type": "string",
+            "description": "observation_id parameter",
+            "optional": true
+          },
+          "root_id": {
+            "type": "string",
+            "description": "root_id parameter",
+            "optional": true
+          },
+          "status": {
+            "type": "string",
+            "description": "status parameter",
+            "enum": [
+              "active",
+              "provisional",
+              "superseded",
+              "retracted"
+            ],
+            "optional": true
+          },
+          "contains": {
+            "type": "string",
+            "description": "contains parameter",
+            "optional": true
+          },
+          "limit": {
+            "type": "number",
+            "description": "limit parameter",
+            "optional": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "storeDocument",
+      "description": "<description>\nStore a document in the system for later processing. **Simple document storage without automatic extraction.**\nAI agents can then choose which processing steps to apply using other tools.\n</description>\n\n<importantNotes>\n- (!important!) **Document ID must be unique** - existing documents with same ID will be replaced\n- (!important!) **No automatic processing** - just stores the document text and metadata\n- (!important!) **AI agents control processing** - use other tools for chunking, embedding, extraction\n</importantNotes>\n\n<whenToUseThisTool>\n- When you want to store documents for later processing\n- **Before applying specific processing steps** like chunking or extraction\n- When you need custom document processing workflows\n- When storing documents of different types that need different handling\n</whenToUseThisTool>\n\n<bestPractices>\n- Use descriptive document IDs that indicate source or content type\n- Include relevant metadata (author, date, source, domain, etc.)\n- Consider document preprocessing before storage\n- Use this as the first step in custom processing workflows\n</bestPractices>\n\n<examples>\n- Research paper: {\"id\": \"einstein_1905_relativity\", \"content\": \"On the Electrodynamics of Moving Bodies...\", \"metadata\": {\"author\": \"Albert Einstein\", \"year\": 1905, \"type\": \"scientific_paper\"}}\n- Business doc: {\"id\": \"quarterly_report_q3\", \"content\": \"Q3 2024 Performance Summary...\", \"metadata\": {\"type\": \"financial\", \"quarter\": \"Q3\", \"year\": 2024}}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique identifier for the document"
+          },
+          "content": {
+            "type": "string",
+            "description": "The full text content of the document"
+          },
+          "metadata": {
+            "type": "object",
+            "description": "metadata record",
+            "additionalProperties": true,
+            "optional": true
+          }
+        },
+        "required": [
+          "id",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "chunkDocument",
+      "description": "<description>\nCreate text chunks from a stored document with configurable chunking parameters.\n**Gives AI agents control over how documents are segmented for processing.**\n</description>\n\n<importantNotes>\n- (!important!) **Document must be stored first** using storeDocument\n- (!important!) **Configurable chunking** - adjust maxTokens as needed. overlap is deprecated since v5.0.0 (chunker c1 has no overlap): omit it or pass exactly 0 — any other value is rejected\n- (!important!) **Replaces existing chunks** for the document if any exist\n</importantNotes>\n\n<whenToUseThisTool>\n- After storing a document with storeDocument\n- When you need specific chunk sizes for different document types\n- **Before embedding chunks** for vector search\n- When optimizing chunk size for your use case\n</whenToUseThisTool>\n\n<bestPractices>\n- Smaller chunks (100-150 tokens) for precise retrieval\n- Larger chunks (300-500 tokens) for context preservation\n- Chunker c1 anchors boundaries to markdown structure and merges adjacent sections shorter than floor(maxTokens/2), so continuity needs no overlap\n- Consider document type when choosing chunk size\n</bestPractices>\n\n<examples>\n- Default chunking: {\"documentId\": \"doc1\"}\n- Custom size: {\"documentId\": \"doc1\", \"maxTokens\": 150}\n- Large context: {\"documentId\": \"legal_doc\", \"maxTokens\": 400}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "description": "ID of the stored document to chunk"
+          },
+          "maxTokens": {
+            "type": "number",
+            "description": "maxTokens parameter",
+            "optional": true,
+            "default": 800
+          },
+          "overlap": {
+            "type": "number",
+            "description": "overlap parameter",
+            "optional": true,
+            "default": 0
+          }
+        },
+        "required": [
+          "documentId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "embedChunks",
+      "description": "<description>\nGenerate vector embeddings for all chunks of a document to enable semantic search.\n**Required for vector similarity search and hybrid search capabilities.**\n</description>\n\n<importantNotes>\n- (!important!) **Document must be chunked first** using chunkDocument\n- (!important!) **Generates embeddings** using sentence transformer model\n- (!important!) **Enables vector search** - required for hybridSearch functionality\n</importantNotes>\n\n<whenToUseThisTool>\n- After chunking a document with chunkDocument\n- **Before performing vector searches** on the document\n- When building a searchable knowledge base\n- When enabling semantic similarity matching\n</whenToUseThisTool>\n\n<bestPractices>\n- Embed chunks after finalizing chunk parameters\n- Monitor embedding quality with test searches\n- Re-embed if changing to a different embedding model\n- Consider computational cost for large document sets\n</bestPractices>\n\n<examples>\n- Embed all chunks: {\"documentId\": \"research_paper_1\"}\n- After chunking: {\"documentId\": \"technical_manual\"}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "description": "ID of the document whose chunks to embed"
+          }
+        },
+        "required": [
+          "documentId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "extractTerms",
+      "description": "<description>\nExtract potential entity terms from a document using configurable patterns.\n**Simple, flexible term extraction without hardcoded domain bias.**\nAI agents can review results and decide which terms to convert to entities.\n</description>\n\n<importantNotes>\n- (!important!) **Document must be stored first** using storeDocument\n- (!important!) **Configurable extraction** - no hardcoded domain assumptions\n- (!important!) **Returns candidates** - AI agent decides which to use\n- (!important!) **No automatic entity creation** - use createEntities for that\n</importantNotes>\n\n<whenToUseThisTool>\n- When you need entity candidates from document text\n- **As input for manual entity creation** decisions\n- When applying domain-specific extraction patterns\n- When exploring what entities might exist in documents\n</whenToUseThisTool>\n\n<bestPractices>\n- Review extracted terms before creating entities\n- Use domain-specific patterns for specialized documents\n- Combine with manual entity creation for best results\n- Filter results based on relevance to your use case\n</bestPractices>\n\n<examples>\n- Basic extraction: {\"documentId\": \"doc1\"}\n- Custom settings: {\"documentId\": \"doc1\", \"minLength\": 4, \"includeCapitalized\": true}\n- Medical terms: {\"documentId\": \"medical_paper\", \"customPatterns\": [\"\\\\b\\\\w+itis\\\\b\", \"\\\\b\\\\w+oma\\\\b\"]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "description": "ID of the document to extract terms from"
+          },
+          "minLength": {
+            "type": "number",
+            "description": "minLength parameter",
+            "default": 3,
+            "optional": true
+          },
+          "includeCapitalized": {
+            "type": "boolean",
+            "description": "includeCapitalized parameter",
+            "default": true,
+            "optional": true
+          },
+          "customPatterns": {
+            "type": "array",
+            "description": "Array of customPatterns",
+            "items": {
+              "type": "string",
+              "description": "customPatterns item parameter"
+            },
+            "optional": true
+          }
+        },
+        "required": [
+          "documentId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "linkEntitiesToDocument",
+      "description": "<description>\nExplicitly link existing entities to a document to enable graph-enhanced search.\n**Creates associations between entities and documents for better search results.**\n</description>\n\n<importantNotes>\n- (!important!) **Entities must exist** - create them first with createEntities\n- (!important!) **Document must be stored** - use storeDocument first\n- (!important!) **Explicit linking** - AI agent controls which entities are associated\n</importantNotes>\n\n<whenToUseThisTool>\n- After creating entities related to a document\n- **To enable graph-enhanced search** on document content\n- When building explicit knowledge connections\n- When entities are mentioned or relevant to the document\n</whenToUseThisTool>\n\n<bestPractices>\n- Link entities that are actually mentioned in the document\n- Include both explicit mentions and relevant concepts\n- Use after manual entity creation for precision\n- Consider both direct and indirect entity relationships\n</bestPractices>\n\n<examples>\n- Link research entities: {\"documentId\": \"ml_paper\", \"entityNames\": [\"Machine Learning\", \"Neural Networks\", \"Deep Learning\"]}\n- Business entities: {\"documentId\": \"quarterly_report\", \"entityNames\": [\"Q3 2024\", \"Revenue\", \"Growth Strategy\"]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "description": "ID of the document to link entities to"
+          },
+          "entityNames": {
+            "type": "array",
+            "description": "Names of entities to link to the document",
+            "items": {
+              "type": "string",
+              "description": "entityNames item parameter"
+            }
+          }
+        },
+        "required": [
+          "documentId",
+          "entityNames"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "getKnowledgeGraphStats",
+      "description": "<description>\nGet comprehensive statistics about your knowledge graph and RAG system to understand its current state and content.\n**Essential for monitoring system health and understanding your knowledge base composition.**\nProvides insights into entities, relationships, documents, and overall system utilization.\n</description>\n\n<importantNotes>\n- (!important!) **Real-time statistics** - reflects current system state\n- (!important!) Includes breakdowns by type for entities and relationships\n- (!important!) Shows document and chunk counts for RAG system health\n- (!important!) **Use regularly** to monitor system growth and balance\n</importantNotes>\n\n<whenToUseThisTool>\n- **Before major operations** - to understand current system state\n- When planning knowledge base expansion or optimization\n- For debugging and troubleshooting system issues\n- When generating reports on knowledge base contents\n- After bulk operations to verify results\n- When analyzing knowledge domain coverage\n</whenToUseThisTool>\n\n<features>\n- Complete entity counts with type breakdowns\n- Relationship statistics with type distributions\n- Document and chunk inventory\n- Vector index health indicators\n- Knowledge graph connectivity metrics\n- Growth and utilization analytics\n</features>\n\n<bestPractices>\n- Check stats before and after major operations\n- Monitor entity type distributions for domain balance\n- Track relationship diversity for graph connectivity\n- Use stats to identify knowledge gaps or imbalances\n- Regular monitoring helps detect processing issues\n- Document stats over time for trend analysis\n</bestPractices>\n\n<parameters>\n- None required - returns comprehensive system statistics\n</parameters>\n\n<examples>\n- System health check: {} (no parameters needed)\n- Post-processing verification: {} (check stats after adding documents)\n- Planning analysis: {} (understand current state before expansion)\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "deleteDocuments",
+      "description": "<description>\nDelete one or multiple documents and all their associated data including chunks, embeddings, and entity associations.\n**Flexible tool that handles both single and bulk document deletion.**\nEnsures no orphaned data remains after document removal.\n</description>\n\n<importantNotes>\n- (!important!) **Permanent deletion** - cannot be undone without backup\n- (!important!) **Flexible input** - accepts single document ID or array of IDs\n- (!important!) **Cascades to all related data** - chunks, embeddings, entity links\n- (!important!) **Continues on errors** - won't stop if some documents don't exist\n</importantNotes>\n\n<whenToUseThisTool>\n- When removing one or more obsolete documents\n- **After verification** of document(s) to be deleted using listDocuments\n- When cleaning up test or temporary documents\n- For knowledge base maintenance and cleanup operations\n</whenToUseThisTool>\n\n<features>\n- Single or bulk deletion in one tool\n- Automatic cascade deletion for each document\n- Detailed reporting of successful/failed deletions\n- Error resilience - continues processing on failures\n- Maintains system integrity across all deletions\n</features>\n\n<bestPractices>\n- ALWAYS verify document IDs before deletion using listDocuments\n- Use getKnowledgeGraphStats to understand impact\n- Consider backing up important documents before deletion\n- Monitor system stats after deletion to verify cleanup\n</bestPractices>\n\n<parameters>\n- documentIds: Single document ID (string) or array of document IDs (string[])\n</parameters>\n\n<examples>\n- Single document: {\"documentIds\": \"old_manual_v1\"}\n- Multiple documents: {\"documentIds\": [\"test_doc_1\", \"test_doc_2\", \"test_doc_3\"]}\n- Clean all test docs: {\"documentIds\": [\"demo1\", \"demo2\", \"sample1\", \"sample2\"]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentIds": {
+            "description": "Document ID(s) to delete - can be a single string or array of strings",
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "Single document ID to delete"
+              },
+              {
+                "type": "array",
+                "description": "Array of document IDs to delete",
+                "items": {
+                  "type": "string",
+                  "description": "documentIds option 1 item parameter"
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "documentIds"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "listDocuments",
+      "description": "<description>\nList all documents currently stored in the knowledge base with their IDs and metadata.\n**Essential for discovering what documents exist before performing operations.**\nProvides overview of document collection for maintenance and organization.\n</description>\n\n<importantNotes>\n- (!important!) **Shows all documents** regardless of chunking or embedding status\n- (!important!) **Includes metadata** for document identification and categorization\n- (!important!) **Real-time listing** - reflects current database state\n- (!important!) **Use before deletion** to verify what exists\n</importantNotes>\n\n<whenToUseThisTool>\n- **Before deletion operations** to see what documents exist\n- When auditing document collections\n- For discovering orphaned or forgotten documents\n- When planning document organization or cleanup\n- For debugging document-related issues\n</whenToUseThisTool>\n\n<features>\n- Complete document inventory with IDs\n- Optional metadata inclusion for context\n- Document creation timestamps\n- Efficient listing without content retrieval\n- Suitable for large document collections\n</features>\n\n<bestPractices>\n- Use regularly to maintain awareness of document collection\n- Check before bulk operations to verify targets\n- Review metadata to identify document purposes\n- Use for planning cleanup and organization strategies\n- Monitor document growth over time\n</bestPractices>\n\n<parameters>\n- includeMetadata: Whether to include metadata (boolean, optional, default: true)\n</parameters>\n\n<examples>\n- Full listing: {} (no parameters needed)\n- IDs only: {\"includeMetadata\": false}\n- Complete inventory: {\"includeMetadata\": true}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "includeMetadata": {
+            "type": "boolean",
+            "description": "includeMetadata parameter",
+            "default": true,
+            "optional": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "syncDocumentFromFile",
+      "description": "<description>\nRead a file on the server and perform the entire document sync pipeline in a single call:\ndeleteDocuments -> storeDocument -> chunkDocument -> embedChunks -> (optional) linkEntitiesToDocument.\n**The file content is read server-side and is NOT routed through the model context**, and only a\nterse summary is returned (no chunk text). This collapses the usual 5 tool calls per document into\none and keeps the conversation context flat, which is the dominant cost of large /sync runs.\n</description>\n\n<importantNotes>\n- (!important!) **Content is read from `path` on the server** - it does not pass through the model context\n- (!important!) **Stores the raw file verbatim** by default (higher search fidelity); pass `content` to override\n- (!important!) **Idempotent** - the target documentId is fully re-synced (delete + recreate) each call\n- (!important!) **Returns terse counts only** - { documentId, bytes, chunks, embeddedChunks, linkedEntities }\n- (!important!) **Entity linking** happens automatically via term-matching during embedding; `entityNames` adds explicit links\n</importantNotes>\n\n<whenToUseThisTool>\n- During /sync to persist a Markdown/SSOT file into the RAG store without paying the context cost of reading it into the model\n- When re-syncing decision logs, current-focus, wiki pages, or any file-backed document\n- As a one-call replacement for the manual storeDocument + chunkDocument + embedChunks + linkEntitiesToDocument sequence\n</whenToUseThisTool>\n\n<bestPractices>\n- Use the document's canonical ID (e.g. `current-focus`, `wiki-project-context`)\n- Keep an entity-name literal (e.g. wiki anchor line \"RAG entity: ...\") in the file so term-matching can link entities; a warning is returned if linkedEntities is 0\n- Pass `metadata.updated` (YYYY-MM-DD) for change tracking\n</bestPractices>\n\n<examples>\n- Sync current-focus: {\"path\": \"/abs/decisions/current-focus.md\", \"documentId\": \"current-focus\", \"metadata\": {\"updated\": \"2026-05-23\"}}\n- With explicit links: {\"path\": \"/abs/wiki/project-context.md\", \"documentId\": \"wiki-project-context\", \"entityNames\": [\"Ultimate AI Personal Assistant\"]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the file to sync (read server-side)"
+          },
+          "documentId": {
+            "type": "string",
+            "description": "RAG document ID to (re)create from the file"
+          },
+          "metadata": {
+            "type": "object",
+            "description": "metadata record",
+            "additionalProperties": true,
+            "optional": true
+          },
+          "content": {
+            "type": "string",
+            "description": "content parameter",
+            "optional": true
+          },
+          "excludePattern": {
+            "description": "excludePattern parameter",
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "excludePattern option 0 parameter"
+              },
+              {
+                "type": "array",
+                "description": "Array of excludePattern option 1",
+                "items": {
+                  "type": "string",
+                  "description": "excludePattern option 1 item parameter"
+                }
+              }
+            ],
+            "optional": true
+          },
+          "entityNames": {
+            "type": "array",
+            "description": "Array of entityNames",
+            "items": {
+              "type": "string",
+              "description": "entityNames item parameter"
+            },
+            "optional": true
+          },
+          "chunkParams": {
+            "type": "object",
+            "description": "chunkParams record",
+            "additionalProperties": true,
+            "optional": true
+          }
+        },
+        "required": [
+          "path",
+          "documentId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "readGraph",
+      "description": "<description>\nRead and retrieve the complete knowledge graph structure including all entities and relationships.\n**Provides comprehensive view of your entire knowledge base structure.**\nEssential for understanding graph composition, debugging, and exporting knowledge.\n</description>\n\n<importantNotes>\n- (!important!) **Returns complete graph** - may be large for extensive knowledge bases\n- (!important!) Includes all entities with their observations and metadata\n- (!important!) Shows all relationships with their types and directions\n- (!important!) **Use with caution** on very large graphs - consider search_nodes for targeted queries\n</importantNotes>\n\n<whenToUseThisTool>\n- When you need a complete overview of your knowledge graph\n- For debugging relationship structures and entity compositions\n- **Before major restructuring** - to understand current state\n- When exporting knowledge graph data to other systems\n- For generating comprehensive reports or visualizations\n- When validating graph integrity and completeness\n</whenToUseThisTool>\n\n<features>\n- Complete entity enumeration with full details\n- Comprehensive relationship mapping with types\n- Structured output suitable for processing or visualization\n- Includes entity observations and metadata\n- Shows relationship directionality and semantics\n- Real-time reflection of current graph state\n</features>\n\n<bestPractices>\n- Use search_nodes or open_nodes for large graphs to avoid overwhelming output\n- Consider filtering results post-retrieval for specific analysis needs\n- Cache results if doing multiple operations on static graph state\n- Use for periodic backup or version control of knowledge structure\n- Combine with statistics tools for comprehensive analysis\n- Consider performance impact on very large graphs\n</bestPractices>\n\n<parameters>\n- None required - returns complete knowledge graph structure\n</parameters>\n\n<examples>\n- Complete export: {} (no parameters needed)\n- Pre-analysis snapshot: {} (capture current state before modifications)\n- Debug investigation: {} (understand full graph structure for troubleshooting)\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "searchNodes",
+      "description": "<description>\nSearch for specific nodes (entities) in the knowledge graph using semantic vector similarity.\n**Perfect for intelligent entity discovery using natural language queries.**\nUses semantic embeddings to find conceptually similar entities, even without exact keyword matches.\n</description>\n\n<importantNotes>\n- (!important!) **Semantic vector search** - finds conceptually similar entities, not just keyword matches\n- (!important!) **Requires entity embeddings** - run embedAllEntities first for existing entities\n- (!important!) **Returns similarity scores** with matching entities and their relationships\n- (!important!) More intelligent than traditional pattern matching - understands context and meaning\n</importantNotes>\n\n<whenToUseThisTool>\n- When looking for entities conceptually related to your query\n- **Before creating new entities** - to discover existing similar concepts\n- When exploring knowledge domains using natural language\n- For intelligent entity discovery without knowing exact names\n- When building semantic subgraphs around particular concepts\n- For content-aware entity exploration and research\n</whenToUseThisTool>\n\n<features>\n- Semantic similarity search using sentence transformers\n- Natural language query processing for entity discovery\n- Similarity scoring for result ranking and relevance\n- Returns complete entity information including observations\n- Includes relationships between semantically similar entities\n- Configurable result limits for focused or broad exploration\n</features>\n\n<bestPractices>\n- Use natural language descriptions rather than exact keywords\n- Try conceptual queries like \"artificial intelligence frameworks\" or \"database technologies\"\n- Start with broader queries, then refine based on similarity scores\n- Ensure entities have embeddings (use embedAllEntities for existing entities)\n- Review similarity scores to understand conceptual relevance\n- Combine with openNodes for detailed analysis of interesting findings\n</bestPractices>\n\n<parameters>\n- query: Natural language search query for semantic entity discovery (string, required)\n- limit: Maximum number of similar entities to return, default 10 (number, optional)\n- since: Filter entities created on or after this date/time in ISO 8601 format (string, optional)\n- until: Filter entities created on or before this date/time in ISO 8601 format (string, optional)\n</parameters>\n\n<examples>\n- Conceptual search: {\"query\": \"machine learning frameworks\", \"limit\": 5}\n- Technology discovery: {\"query\": \"web development tools\"}\n- Domain exploration: {\"query\": \"quantum physics concepts\", \"limit\": 15}\n- Semantic similarity: {\"query\": \"data visualization libraries\"}\n- Research queries: {\"query\": \"renewable energy technologies\"}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Natural language search query for semantic entity discovery"
+          },
+          "limit": {
+            "type": "number",
+            "description": "limit parameter",
+            "optional": true,
+            "default": 10
+          },
+          "since": {
+            "type": "string",
+            "description": "since parameter",
+            "optional": true
+          },
+          "until": {
+            "type": "string",
+            "description": "until parameter",
+            "optional": true
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "openNodes",
+      "description": "<description>\nRetrieve specific entities and their interconnected relationships by providing exact entity names.\n**Ideal for focused analysis of known entities and their connection patterns.**\nReturns detailed subgraph showing how specified entities relate to each other.\n</description>\n\n<importantNotes>\n- (!important!) **Requires exact entity names** - use search_nodes first if uncertain\n- (!important!) Returns entities with full details and observations\n- (!important!) **Shows relationships between specified entities** - perfect for connection analysis\n- (!important!) More precise than search - use when you know exactly what you want\n</importantNotes>\n\n<whenToUseThisTool>\n- When you have specific entity names and want detailed information\n- **For analyzing relationships** between known entities\n- When building focused subgraphs around particular entities\n- For validating specific entity data and connections\n- When following up on search results with detailed exploration\n- For debugging specific entity or relationship issues\n</whenToUseThisTool>\n\n<features>\n- Exact entity retrieval by name\n- Complete entity details including all observations\n- Relationship mapping between specified entities\n- Structured output showing entity interconnections\n- Efficient lookup for known entity names\n- Suitable for building focused knowledge subsets\n</features>\n\n<bestPractices>\n- Use exact entity names as they appear in your knowledge graph\n- Combine related entities in single request for relationship analysis\n- Use after search_nodes to explore interesting findings in detail\n- Verify entity names if you get empty results\n- Group logically related entities for coherent subgraph analysis\n- Use for validating entity relationships and data quality\n</bestPractices>\n\n<parameters>\n- names: Array of exact entity names to retrieve with relationships (string[], required)\n</parameters>\n\n<examples>\n- Single entity: {\"names\": [\"Albert Einstein\"]}\n- Related entities: {\"names\": [\"React\", \"JavaScript\", \"Facebook\"]}\n- Research analysis: {\"names\": [\"Machine Learning\", \"Neural Networks\", \"Deep Learning\"]}\n- Validation check: {\"names\": [\"Entity1\", \"Entity2\", \"Entity3\"]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "names": {
+            "type": "array",
+            "description": "Array of exact entity names to retrieve with their relationships",
+            "items": {
+              "type": "string",
+              "description": "names item parameter"
+            }
+          }
+        },
+        "required": [
+          "names"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "getNeighbors",
+      "description": "<description>\nPerform multi-hop graph traversal starting from one or more seed entities.\n**Discovers connected entities, relationships, and shortest paths up to a configurable depth.**\nUses recursive CTE with cycle detection for efficient and safe graph exploration.\n</description>\n\n<importantNotes>\n- (!important!) **Multi-hop traversal** - follows relationships bidirectionally up to the specified depth\n- (!important!) **Cycle detection** built-in - will not revisit entities already in the traversal path\n- (!important!) **Depth capped at 5** to prevent runaway queries on large graphs\n- (!important!) Returns entities with discovery depth, relations with depth, and shortest paths\n</importantNotes>\n\n<whenToUseThisTool>\n- When exploring the neighborhood around specific entities\n- **For discovering indirect connections** between entities (2+ hops away)\n- When building local subgraphs for context around known entities\n- For finding shortest paths between related concepts\n- When analyzing relationship chains and dependency graphs\n- For impact analysis - understanding what entities are connected within N hops\n</whenToUseThisTool>\n\n<features>\n- Bidirectional relationship traversal (follows both incoming and outgoing edges)\n- Configurable traversal depth (1-5 hops)\n- Optional relationship type filtering for focused traversal\n- Cycle detection prevents infinite loops\n- Returns discovery depth for each entity and relation\n- Shortest path tracking from seed entities to discovered entities\n- Efficient recursive CTE-based implementation\n</features>\n\n<bestPractices>\n- Start with depth=1 and increase if more context is needed\n- Use relationType filter to follow only specific relationship types\n- Combine with openNodes for detailed information on discovered entities\n- Use for impact analysis before making changes to key entities\n- Review paths to understand how distant entities are connected\n- For large graphs, keep depth low (1-2) to limit result size\n</bestPractices>\n\n<parameters>\n- entityNames: Array of entity names to start traversal from (string[], required)\n- depth: Maximum traversal depth, 1-5, default 1 (number, optional)\n- relationType: Filter to only follow relationships of this type (string, optional)\n</parameters>\n\n<examples>\n- Direct neighbors: {\"entityNames\": [\"Machine Learning\"], \"depth\": 1}\n- Extended network: {\"entityNames\": [\"React\", \"Vue\"], \"depth\": 2}\n- Filtered traversal: {\"entityNames\": [\"Database\"], \"depth\": 3, \"relationType\": \"depends_on\"}\n- Multi-seed: {\"entityNames\": [\"Entity A\", \"Entity B\", \"Entity C\"], \"depth\": 2}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entityNames": {
+            "type": "array",
+            "description": "Array of entity names to start traversal from",
+            "items": {
+              "type": "string",
+              "description": "entityNames item parameter"
+            }
+          },
+          "depth": {
+            "type": "number",
+            "description": "depth parameter",
+            "optional": true,
+            "default": 1
+          },
+          "relationType": {
+            "type": "string",
+            "description": "relationType parameter",
+            "optional": true
+          }
+        },
+        "required": [
+          "entityNames"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "deleteEntities",
+      "description": "<description>\nDelete multiple entities and their associated relationships from the knowledge graph.\n**Permanent operation that removes entities and all their connections.**\nUse with caution as this operation cannot be undone and affects graph structure.\n</description>\n\n<importantNotes>\n- (!important!) **Permanent deletion** - cannot be undone without backup\n- (!important!) **Removes all relationships** involving the deleted entities\n- (!important!) Affects graph connectivity - may orphan related entities\n- (!important!) **Use search_nodes first** to verify entities before deletion\n</importantNotes>\n\n<whenToUseThisTool>\n- When removing obsolete or incorrect entities from your graph\n- **After careful verification** of entities to be deleted\n- When cleaning up duplicate or redundant entities\n- When restructuring knowledge domains\n- When removing entities that are no longer relevant\n- For knowledge base maintenance and cleanup operations\n</whenToUseThisTool>\n\n<features>\n- Batch deletion of multiple entities\n- Automatic cleanup of associated relationships\n- Maintains graph integrity after deletion\n- Cascading removal of entity references\n- Safe handling of dependencies and connections\n- Efficient bulk deletion operations\n</features>\n\n<bestPractices>\n- ALWAYS verify entity names and impact before deletion\n- Use search_nodes to understand entity connections first\n- Consider archiving instead of deleting for important historical data\n- Backup your knowledge graph before major deletion operations\n- Delete in small batches for large cleanup operations\n- Review relationship impacts on remaining entities\n</bestPractices>\n\n<parameters>\n- entityNames: Array of exact entity names to delete (string[], required)\n</parameters>\n\n<examples>\n- Remove duplicates: {\"entityNames\": [\"Duplicate Entity 1\", \"Duplicate Entity 2\"]}\n- Clean obsolete: {\"entityNames\": [\"Old Technology\", \"Deprecated Framework\"]}\n- Single removal: {\"entityNames\": [\"Incorrect Entity\"]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entityNames": {
+            "type": "array",
+            "description": "Array of exact entity names to permanently delete",
+            "items": {
+              "type": "string",
+              "description": "entityNames item parameter"
+            }
+          }
+        },
+        "required": [
+          "entityNames"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "deleteRelations",
+      "description": "<description>\nDelete specific relationships from the knowledge graph while preserving the entities themselves.\n**Precise operation for removing incorrect or obsolete connections.**\nAllows fine-tuned graph structure modification without losing entity information.\n</description>\n\n<importantNotes>\n- (!important!) **Entities remain intact** - only relationships are removed\n- (!important!) Requires exact relationship specification (from, to, type)\n- (!important!) **May affect graph connectivity** - could isolate entities\n- (!important!) Permanent operation - verify relationships before deletion\n</importantNotes>\n\n<whenToUseThisTool>\n- When correcting incorrect relationships between entities\n- **For fine-tuning graph structure** without losing entities\n- When relationships become obsolete but entities remain valid\n- When restructuring relationship types or semantics\n- For removing duplicate or redundant relationships\n- When debugging relationship connectivity issues\n</whenToUseThisTool>\n\n<features>\n- Precise relationship removal by exact specification\n- Preserves entities while modifying connections\n- Batch deletion of multiple relationships\n- Maintains entity integrity during relationship removal\n- Supports complex relationship cleanup operations\n- Safe handling of graph structure modifications\n</features>\n\n<bestPractices>\n- Verify relationship details before deletion using search tools\n- Consider impact on graph connectivity and traversal paths\n- Use read_graph or open_nodes to understand relationship context\n- Delete relationships in logical groups for coherent operations\n- Test relationship queries after deletion to verify expected behavior\n- Document reasons for relationship removal for future reference\n</bestPractices>\n\n<parameters>\n- relations: Array of relationship objects to delete, each containing:\n  - from: Name of the source entity (string, required)\n  - to: Name of the target entity (string, required)  \n  - relationType: Type of relationship to delete (string, required)\n</parameters>\n\n<examples>\n- Remove incorrect: {\"relations\": [{\"from\": \"Entity A\", \"to\": \"Entity B\", \"relationType\": \"INCORRECT_RELATION\"}]}\n- Clean duplicates: {\"relations\": [{\"from\": \"React\", \"to\": \"JavaScript\", \"relationType\": \"DUPLICATE_USES\"}]}\n- Restructure: {\"relations\": [{\"from\": \"Old Connection\", \"to\": \"Target\", \"relationType\": \"OBSOLETE\"}]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "relations": {
+            "type": "array",
+            "description": "Array of specific relationships to delete",
+            "items": {
+              "type": "object",
+              "description": "relations item object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "description": "Name of the source entity in the relationship to delete"
+                },
+                "to": {
+                  "type": "string",
+                  "description": "Name of the target entity in the relationship to delete"
+                },
+                "relationType": {
+                  "type": "string",
+                  "description": "Type of relationship to delete"
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "relationType"
+              ]
+            }
+          }
+        },
+        "required": [
+          "relations"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "deleteObservations",
+      "description": "<description>\nDelete specific observations from entities while preserving the entities and other observations.\n**Precise content management for refining entity information.**\nAllows selective removal of outdated, incorrect, or redundant observations.\n</description>\n\n<importantNotes>\n- (!important!) **Entities remain intact** - only specified observations are removed\n- (!important!) Requires exact observation text matching\n- (!important!) **Other observations preserved** - selective removal only\n- (!important!) Use carefully - observations provide entity context and evidence\n</importantNotes>\n\n<whenToUseThisTool>\n- When removing outdated or incorrect observations from entities\n- **For content quality management** and information accuracy\n- When observations become irrelevant or superseded\n- When correcting entity information without full rebuilding\n- For removing duplicate or redundant observations\n- When refining entity descriptions for clarity\n</whenToUseThisTool>\n\n<features>\n- Selective observation removal by exact text matching\n- Preserves entities and other observations\n- Batch processing of multiple observation deletions\n- Maintains entity integrity during content updates\n- Supports precise information management\n- Safe handling of entity content modifications\n</features>\n\n<bestPractices>\n- Verify exact observation text before deletion using search or open tools\n- Consider whether updating is better than deleting observations\n- Remove observations that are clearly incorrect or outdated\n- Maintain enough observations to preserve entity context\n- Group related observation deletions for coherent operations\n- Document reasons for observation removal when significant\n</bestPractices>\n\n<parameters>\n- deletions: Array of observation deletion objects, each containing:\n  - entityName: Name of the entity containing observations to delete (string, required)\n  - observations: Array of exact observation texts to remove (string[], required)\n</parameters>\n\n<examples>\n- Remove outdated: {\"deletions\": [{\"entityName\": \"Technology X\", \"observations\": [\"Discontinued in 2020\", \"No longer supported\"]}]}\n- Fix errors: {\"deletions\": [{\"entityName\": \"Person Y\", \"observations\": [\"Incorrect birth year 1980\"]}]}\n- Clean duplicates: {\"deletions\": [{\"entityName\": \"Concept Z\", \"observations\": [\"Duplicate description text\"]}]}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "deletions": {
+            "type": "array",
+            "description": "Array of observation deletion specifications",
+            "items": {
+              "type": "object",
+              "description": "deletions item object",
+              "properties": {
+                "entityName": {
+                  "type": "string",
+                  "description": "Name of the entity containing observations to delete"
+                },
+                "observations": {
+                  "type": "array",
+                  "description": "Array of exact observation texts to remove",
+                  "items": {
+                    "type": "string",
+                    "description": "observations item parameter"
+                  }
+                }
+              },
+              "required": [
+                "entityName",
+                "observations"
+              ]
+            }
+          }
+        },
+        "required": [
+          "deletions"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "exportGraph",
+      "description": "<description>\nExport the complete knowledge graph including all entities, relationships, and documents with full metadata.\n**Creates a portable snapshot of your entire knowledge base for backup or transfer.**\nReturns structured data suitable for importing into another instance.\n</description>\n\n<importantNotes>\n- (!important!) **Exports all data** - entities, relations, and documents with full details\n- (!important!) Includes metadata summary with counts and export timestamp\n- (!important!) Output can be used directly with importGraph for restoration\n- (!important!) Does NOT include vector embeddings - re-embed after import\n</importantNotes>\n\n<whenToUseThisTool>\n- When creating backups of your knowledge graph\n- Before major restructuring or migration operations\n- When transferring knowledge between instances\n- For version control of knowledge graph state\n- When sharing knowledge bases between projects\n</whenToUseThisTool>\n\n<features>\n- Complete entity export with observations and metadata\n- Full relationship export with confidence scores\n- Document export with content and metadata\n- Export metadata with timestamp and counts\n- Structured JSON output for easy processing\n</features>\n\n<bestPractices>\n- Export before making destructive changes\n- Store exports in version control for history tracking\n- Use for periodic backup snapshots\n- Verify export completeness using metadata counts\n</bestPractices>\n\n<parameters>\n- None required - exports complete knowledge graph\n</parameters>\n\n<examples>\n- Full export: {} (no parameters needed)\n- Backup snapshot: {} (capture current state)\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "importGraph",
+      "description": "<description>\nImport entities, relationships, and documents into the knowledge graph from exported data.\n**Restores or merges knowledge graph data from a previous export or external source.**\nSupports both merge (additive) and replace (clear + import) modes.\n</description>\n\n<importantNotes>\n- (!important!) **merge=true (default)**: adds new data, skips duplicates (INSERT OR IGNORE for entities/relations)\n- (!important!) **merge=false**: clears ALL existing data before importing\n- (!important!) Documents use INSERT OR REPLACE - existing documents with same ID will be overwritten\n- (!important!) **Re-embed after import** - vector embeddings are not included in exports\n</importantNotes>\n\n<whenToUseThisTool>\n- When restoring from a backup export\n- When merging knowledge from another instance\n- When bootstrapping a new knowledge graph with existing data\n- When migrating between database versions\n- For batch loading pre-structured knowledge\n</whenToUseThisTool>\n\n<features>\n- Merge mode preserves existing data while adding new entries\n- Replace mode provides clean import without conflicts\n- Supports partial imports. For relations and observation history, include original entity rows with IDs and names, and all referenced roots and revisions.\n- Reports imported and skipped counts for verification\n- Supports the full exportGraph format, including the v13 observation lifecycle tables\n  (revision history, provenance and events survive a round-trip)\n</features>\n\n<bestPractices>\n- Always export current data before importing with merge=false\n- Verify import counts match expected data\n- Run embedAllEntities after import to generate embeddings\n- Use merge=true for incremental knowledge addition\n- Use merge=false only for full restoration from backup\n</bestPractices>\n\n<parameters>\n- data: Object containing arrays to import (object, required):\n  - entities: Array of entity objects with id, name, entityType, observations, metadata, created_at\n  - relations: Array of relation objects with id, source_entity, target_entity, relationType, confidence, metadata, created_at\n  - documents: Array of document objects with id, content, metadata, created_at\n- merge: If true (default), merge with existing data. If false, clear existing data first (boolean, optional)\n</parameters>\n\n<examples>\n- Merge import: {\"data\": {\"entities\": [...], \"relations\": [...]}, \"merge\": true}\n- Full replace: {\"data\": {\"entities\": [...], \"relations\": [...], \"documents\": [...]}, \"merge\": false}\n- Entities only: {\"data\": {\"entities\": [{\"id\": \"abc\", \"name\": \"Test\", \"entityType\": \"CONCEPT\", \"observations\": [\"fact1\"]}]}}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "A graph dump as produced by exportGraph, including the v13 observation lifecycle tables",
+            "properties": {
+              "entities": {
+                "type": "array",
+                "description": "Array of entities",
+                "items": {
+                  "type": "object",
+                  "description": "entities item record",
+                  "additionalProperties": true
+                },
+                "optional": true
+              },
+              "relations": {
+                "type": "array",
+                "description": "Array of relations",
+                "items": {
+                  "type": "object",
+                  "description": "relations item record",
+                  "additionalProperties": true
+                },
+                "optional": true
+              },
+              "documents": {
+                "type": "array",
+                "description": "Array of documents",
+                "items": {
+                  "type": "object",
+                  "description": "documents item record",
+                  "additionalProperties": true
+                },
+                "optional": true
+              },
+              "observation_roots": {
+                "type": "array",
+                "description": "Array of observation_roots",
+                "items": {
+                  "type": "object",
+                  "description": "observation_roots item record",
+                  "additionalProperties": true
+                },
+                "optional": true
+              },
+              "entity_observations": {
+                "type": "array",
+                "description": "Array of entity_observations",
+                "items": {
+                  "type": "object",
+                  "description": "entity_observations item record",
+                  "additionalProperties": true
+                },
+                "optional": true
+              },
+              "observation_sources": {
+                "type": "array",
+                "description": "Array of observation_sources",
+                "items": {
+                  "type": "object",
+                  "description": "observation_sources item record",
+                  "additionalProperties": true
+                },
+                "optional": true
+              },
+              "observation_events": {
+                "type": "array",
+                "description": "Array of observation_events",
+                "items": {
+                  "type": "object",
+                  "description": "observation_events item record",
+                  "additionalProperties": true
+                },
+                "optional": true
+              },
+              "metadata": {
+                "type": "object",
+                "description": "metadata record",
+                "additionalProperties": true,
+                "optional": true
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "merge": {
+            "type": "boolean",
+            "description": "merge parameter",
+            "optional": true,
+            "default": true
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "getGraphMetrics",
+      "description": "<description>\nCalculate centrality metrics for entities using graphology graph analysis algorithms.\n**Identifies the most important, influential, and bridging entities in your knowledge graph.**\nSupports degree, betweenness, closeness centrality and PageRank.\n</description>\n\n<importantNotes>\n- (!important!) **Builds in-memory graph** from SQLite data — lightweight for typical knowledge graphs\n- (!important!) Returns centrality scores normalized to 0-1 range\n- (!important!) When no entityNames provided, returns top entities ranked by each metric\n- (!important!) Useful for identifying knowledge hubs, bridges, and peripheral entities\n</importantNotes>\n\n<whenToUseThisTool>\n- To find the most connected/important entities in your knowledge graph\n- To identify bridge entities that connect different knowledge domains\n- To discover peripheral entities that may need more connections\n- For knowledge graph health analysis and optimization\n- Before consolidation — to identify which entities are structurally important\n</whenToUseThisTool>\n\n<features>\n- Degree centrality: most connected entities (hub detection)\n- Betweenness centrality: entities bridging different clusters\n- Closeness centrality: entities with shortest average distance to all others\n- PageRank: recursive importance based on connections to important entities\n- Supports both targeted (specific entities) and discovery (top-N) modes\n</features>\n\n<bestPractices>\n- Use without entityNames first to discover important entities\n- Combine with detectCommunities for deeper structural analysis\n- High betweenness + low degree = critical bridge (fragile point)\n- High degree + high PageRank = knowledge hub\n- Run periodically to track how graph structure evolves\n</bestPractices>\n\n<parameters>\n- entityNames: (optional) Specific entities to analyze. If omitted, returns top entities by each metric.\n- metrics: (optional) Array of metrics to compute: \"degree\", \"betweenness\", \"closeness\", \"pagerank\". Default: all.\n- limit: (optional) Max results per metric when entityNames is empty. Default: 10.\n</parameters>\n\n<examples>\n- Top entities: {} (returns top 10 by all metrics)\n- Specific entities: {\"entityNames\": [\"Entity A\", \"Entity B\"]}\n- PageRank only: {\"metrics\": [\"pagerank\"], \"limit\": 20}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entityNames": {
+            "type": "array",
+            "description": "Array of entityNames",
+            "items": {
+              "type": "string",
+              "description": "Entity name"
+            },
+            "optional": true
+          },
+          "metrics": {
+            "type": "array",
+            "description": "Array of metrics",
+            "items": {
+              "type": "string",
+              "description": "Metric name"
+            },
+            "optional": true
+          },
+          "limit": {
+            "type": "number",
+            "description": "limit parameter",
+            "optional": true,
+            "default": 10
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "detectCommunities",
+      "description": "<description>\nDetect communities (clusters) in the knowledge graph using the Louvain modularity algorithm.\n**Reveals natural groupings and topic clusters within your knowledge base.**\nAutomatically identifies which entities belong together based on connection patterns.\n</description>\n\n<importantNotes>\n- (!important!) Uses Louvain algorithm — fast and effective for modularity optimization\n- (!important!) Returns community assignments for every entity\n- (!important!) Higher resolution parameter produces more, smaller communities\n- (!important!) Modularity score indicates clustering quality (0-1, higher = better defined clusters)\n</importantNotes>\n\n<whenToUseThisTool>\n- To discover natural topic clusters in your knowledge graph\n- To understand how your knowledge is organized structurally\n- Before reorganization — to see which entities naturally group together\n- For identifying isolated clusters that may need cross-linking\n- To validate that related entities are actually well-connected\n</whenToUseThisTool>\n\n<features>\n- Louvain community detection with configurable resolution\n- Returns named communities with member entities\n- Modularity score for clustering quality assessment\n- Community size distribution for balance analysis\n- Cross-community relationship identification\n</features>\n\n<bestPractices>\n- Start with default resolution (1.0), adjust if clusters are too large/small\n- Resolution < 1.0 = fewer, larger communities; > 1.0 = more, smaller communities\n- Single-entity communities may indicate orphaned or poorly connected entities\n- Compare community structure over time to track knowledge evolution\n- Use with getGraphMetrics to find important entities within each community\n</bestPractices>\n\n<parameters>\n- resolution: (optional) Louvain resolution. Default: 1.0. Lower = fewer clusters, Higher = more clusters.\n</parameters>\n\n<examples>\n- Default clustering: {}\n- Fine-grained: {\"resolution\": 2.0}\n- Coarse: {\"resolution\": 0.5}\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "resolution": {
+            "type": "number",
+            "description": "resolution parameter",
+            "optional": true,
+            "default": 1
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "analyzeGraphStructure",
+      "description": "<description>\nAnalyze the overall structural properties of your knowledge graph.\n**Provides a health dashboard for graph connectivity, density, and structure.**\nComplements getKnowledgeGraphStats (which counts entities/relations) with structural analysis.\n</description>\n\n<importantNotes>\n- (!important!) Returns graph-theoretic metrics: density, components, diameter, clustering coefficient\n- (!important!) Identifies disconnected components (isolated subgraphs)\n- (!important!) Detects structural issues: low density, fragmentation, bottlenecks\n- (!important!) Computationally heavier than stats — use periodically, not every session\n</importantNotes>\n\n<whenToUseThisTool>\n- For periodic graph health assessment (weekly or after major changes)\n- To detect fragmentation — disconnected components that should be linked\n- To measure graph density — is the knowledge well-interconnected?\n- Before and after consolidation — to measure structural improvement\n- When graph feels \"sparse\" and you want to quantify it\n</whenToUseThisTool>\n\n<features>\n- Graph density (actual edges / possible edges)\n- Connected component analysis with sizes\n- Average clustering coefficient (local connectivity)\n- Degree distribution statistics (min, max, avg, median)\n- Isolated node detection\n- Relationship type distribution\n</features>\n\n<bestPractices>\n- Run after major entity additions to check integration\n- Compare density over time — decreasing density may indicate growing but disconnected knowledge\n- Multiple small components suggest domain silos that need cross-linking\n- Use alongside detectCommunities for complete structural understanding\n</bestPractices>\n\n<parameters>\n- None required — analyzes the entire graph structure\n</parameters>\n\n<examples>\n- Full analysis: {} (no parameters needed)\n</examples>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "getMigrationStatus",
+      "description": "**Get Database Migration Status**\n\nShows the current database schema version and lists all available migrations with their status.\n\n**Purpose:**\n- Check which migrations have been applied\n- See pending migrations that need to be run\n- Verify database schema version\n\n**Returns:**\n- Current schema version\n- List of all migrations with applied status\n- Summary of pending migrations\n\n**Example:**\n```json\n{\n  \"currentVersion\": 4,\n  \"migrations\": [\n    {\n      \"version\": 1,\n      \"description\": \"Initial schema\",\n      \"applied\": true,\n      \"applied_at\": \"2024-01-01T10:00:00Z\"\n    },\n    {\n      \"version\": 5,\n      \"description\": \"New feature\",\n      \"applied\": false\n    }\n  ],\n  \"pendingCount\": 1\n}\n```\n\n**Use Cases:**\n- Before running migrations to see what will be applied\n- Troubleshooting database schema issues\n- Verifying successful migration completion",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "runMigrations",
+      "description": "**Run Database Migrations**\n\nApplies all pending database migrations to bring the schema up to the latest version.\n\n**Purpose:**\n- Update database schema to support new features\n- Apply incremental schema changes safely\n- Maintain database version consistency\n\n**Safety:**\n- Migrations run in transactions (atomic)\n- Failed migrations are rolled back automatically\n- Schema version is tracked for consistency\n\n**Returns:**\n- Number of migrations applied\n- New current version\n- Details of applied migrations\n\n**Example:**\n```json\n{\n  \"applied\": 2,\n  \"currentVersion\": 5,\n  \"appliedMigrations\": [\n    {\n      \"version\": 4,\n      \"description\": \"Add chunk_type support\"\n    },\n    {\n      \"version\": 5,\n      \"description\": \"Disable foreign keys\"\n    }\n  ]\n}\n```\n\n**Use Cases:**\n- After updating the application to a new version\n- Setting up a fresh database\n- Recovering from schema inconsistencies",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "rollbackMigration",
+      "description": "**Rollback Database Migration**\n\nRolls back the database schema to a specific version by reversing applied migrations.\n\n**Purpose:**\n- Revert problematic schema changes\n- Downgrade to a previous stable version\n- Recover from migration issues\n\n**Parameters:**\n- `targetVersion`: The schema version to rollback to (must be lower than current)\n\n**Safety:**\n- Only migrations with rollback support can be reversed\n- Rollbacks run in transactions (atomic)\n- Data loss may occur depending on the migration\n\n**Returns:**\n- Number of migrations rolled back\n- New current version\n- Details of rolled back migrations\n\n**Example:**\n```json\n{\n  \"rolledBack\": 1,\n  \"currentVersion\": 3,\n  \"rolledBackMigrations\": [\n    {\n      \"version\": 4,\n      \"description\": \"Add chunk_type support\"\n    }\n  ]\n}\n```\n\n**Use Cases:**\n- Reverting a problematic migration\n- Downgrading for compatibility\n- Testing migration rollback procedures\n\n**⚠️ Warning:** Rollbacks may cause data loss. Use with caution in production.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "targetVersion": {
+            "type": "number",
+            "description": "Target schema version to rollback to"
+          }
+        },
+        "required": [
+          "targetVersion"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true
+      }
+    }
+  ]
+}

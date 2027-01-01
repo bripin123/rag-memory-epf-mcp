@@ -26,11 +26,15 @@ export type SearchScope = z.infer<typeof searchScopeSchema>;
 const textItem = { type: 'string', pattern: nonblankPattern.source };
 export const searchScopeCapability = {
   type: 'object', optional: true, additionalProperties: false, minProperties: 1, required: [],
-  description: 'Narrow document retrieval only, not access control. Supply at least one filter. Filters intersect. createdSince must not exceed createdUntil.',
+  description: 'Returns matching document chunks only. Excludes graph chunks. This does not restrict access. ' +
+    'Supply at least one filter. Filters intersect. ' +
+    'createdSince must not exceed createdUntil. The server reads type and created from leading Markdown frontmatter. ' +
+    'Only absent keys fall back to metadata.type and metadata.date. Invalid or duplicate fields count as missing. ' +
+    'scope.missing_documents counts documents within ID filters lacking a required field.',
   properties: {
     documentIds: { type: 'array', items: textItem, minItems: 1, description: 'Match any exact document ID.' },
     documentIdPrefix: { ...textItem, description: 'Literal, case-sensitive prefix of the document ID.' },
-    types: { type: 'array', items: textItem, minItems: 1, description: 'Match any listed frontmatter type or, if absent, metadata.type.' },
+    types: { type: 'array', items: textItem, minItems: 1, description: 'Match any listed type.' },
     createdSince: { type: 'string', format: 'date', description: 'Earliest creation day, inclusive (YYYY-MM-DD).' },
     createdUntil: { type: 'string', format: 'date', description: 'Latest creation day, inclusive (YYYY-MM-DD).' },
   } satisfies Record<keyof SearchScope, object>,
