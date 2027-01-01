@@ -117,6 +117,11 @@ the next start becomes a clean download owner.
 once active tool calls have finished and queued output has been written. An idle
 server exits immediately.
 
+## v6.5.1 (schema v14, unchanged): shorter tool descriptions
+
+Nothing to do. Tool names, arguments and results are the same as in v6.5.0. The new descriptions appear when the
+MCP server starts again, for example in a new session.
+
 ## v6.5.0 (schema v14, unchanged): correct, retract and purge require `old_text`
 
 **The way you call three tools changes.** No migration and no re-embedding, but every stored prompt or procedure that

@@ -195,6 +195,13 @@ external check. Older engines ignore these options.
 
 ## Changelog
 
+### v6.5.1 (2027-01-01)
+
+- **Shorter tool descriptions.** The `tools/list` answer goes from 99.8 KB to 31.9 KB, so an agent spends fewer tokens to find and call a tool. All 38 tools stay, with the same names, arguments, annotations and results, and the same schema v14. Nothing has to change on the caller's side.
+- **Fixed:** the old descriptions disagreed with the code in places. `deleteObservations` retracts lines and keeps their history. `createEntities` adds lines to an entity that already exists. `createRelations` creates missing endpoints. `syncDocumentFromFile` skips replacement when the content is unchanged, even if the metadata or chunk settings differ.
+- **Fixed:** the advice after `importGraph` is to index the restored text with `chunkDocument` and `embedChunks`. Reading the file again with `syncDocumentFromFile` can overwrite what was just restored.
+- Arguments without a description of their own no longer carry a generated label such as `name parameter`.
+
 ### v6.5.0 (2026-12-31)
 
 - **Breaking: three calls need a new argument.** `correctObservation`, `retractObservation` and `purgeObservation` now require `old_text`, words from the line you mean. Stored prompts and procedures that call them have to change together with the engine: this version refuses the old calls, and older versions refuse `old_text`. The error for an old call says what to add.
